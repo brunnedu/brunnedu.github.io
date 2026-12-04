@@ -740,7 +740,7 @@ button:focus-visible {
 }
 
 /* Ensure content doesn't block particle interactions */
-body > *:not(#particles-js) {
+body > *:not(#particles-js):not(.skip-link) {
   position: relative;
   z-index: 2;
   pointer-events: auto;
