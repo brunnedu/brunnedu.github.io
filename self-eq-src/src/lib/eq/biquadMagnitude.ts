@@ -117,6 +117,12 @@ export function bandToCoeffs(band: EqBand, fs: number): NormalizedBiquad | null 
   }
 }
 
+/** dB change that one band alone makes at `f`. */
+export function bandMagnitudeDb(band: EqBand, f: number, fs: number): number {
+  const c = bandToCoeffs(band, fs)
+  return c ? biquadMagDb(c, f, fs) : 0
+}
+
 /**
  * Total dB magnitude at `f` Hz: preamp + sum of biquads (bypass → flat 0 dB shaping).
  */

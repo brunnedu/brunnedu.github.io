@@ -105,6 +105,8 @@ export class PreviewAudioEngine {
   private toneOsc: OscillatorNode | null = null
   /** On/off envelope of the sweep tone. */
   private toneEnvelope: GainNode | null = null
+  /** Per-tone level offset used by the amount finder; 0 dB otherwise. */
+  private toneOffset: GainNode | null = null
   /** User-set level of the sweep tone. */
   private toneLevel: GainNode | null = null
   private toneLevelDb = DEFAULT_TONE_LEVEL_DB
@@ -235,10 +237,12 @@ export class PreviewAudioEngine {
 
     this.toneEnvelope = this.ctx.createGain()
     this.toneEnvelope.gain.value = 0
+    this.toneOffset = this.ctx.createGain()
     this.toneLevel = this.ctx.createGain()
     this.toneLevel.gain.value = dbToLinear(this.toneLevelDb)
     this.toneOsc.connect(this.toneEnvelope)
-    this.toneEnvelope.connect(this.toneLevel)
+    this.toneEnvelope.connect(this.toneOffset)
+    this.toneOffset.connect(this.toneLevel)
     this.toneLevel.connect(this.preampGain)
 
     this.musicMute = this.ctx.createGain()
@@ -360,6 +364,7 @@ export class PreviewAudioEngine {
   holdTone(hz: number): void {
     if (!this.ctx || !this.toneOsc || !this.toneEnvelope) return
     const now = this.ctx.currentTime
+    this.setToneOffsetDb(0)
     const wasSilent = this.getToneStatus().mode === 'off'
     this.toneOsc.frequency.cancelScheduledValues(now)
     if (wasSilent) this.toneOsc.frequency.setValueAtTime(hz, now)
@@ -377,6 +382,7 @@ export class PreviewAudioEngine {
     const now = this.ctx.currentTime
     const duration = Math.max(0.2, sweepSeconds(fromHz, toHz, secPerOct))
     const endT = now + duration
+    this.setToneOffsetDb(0)
 
     this.toneOsc.frequency.cancelScheduledValues(now)
     this.toneOsc.frequency.setValueAtTime(fromHz, now)
@@ -389,6 +395,40 @@ export class PreviewAudioEngine {
 
     this.sweep = { fromHz, toHz, secPerOct, t0: now, endT }
     this.toneMode = 'sweep'
+    this.rampPinkMute()
+  }
+
+  /** Level offset of the current tone, on top of the user-set tone level. */
+  setToneOffsetDb(db: number): void {
+    if (!this.ctx || !this.toneOffset) return
+    const now = this.ctx.currentTime
+    this.toneOffset.gain.cancelScheduledValues(now)
+    this.toneOffset.gain.setTargetAtTime(dbToLinear(db), now, 0.015)
+  }
+
+  /** One short sine with soft edges, for tone-by-tone comparison. */
+  playBurst(hz: number, offsetDb: number, durationSec: number): void {
+    if (!this.ctx || !this.toneOsc || !this.toneEnvelope || !this.toneOffset) return
+    const now = this.ctx.currentTime
+    const fade = TONE_FADE_OUT_SEC
+    // Fade out whatever is still sounding before jumping to the new frequency.
+    rampTo(this.toneEnvelope.gain, 0, now, fade)
+    const start = now + fade + 0.005
+
+    this.toneOsc.frequency.cancelScheduledValues(now)
+    this.toneOsc.frequency.setValueAtTime(hz, start)
+    this.toneOffset.gain.cancelScheduledValues(now)
+    this.toneOffset.gain.setValueAtTime(dbToLinear(offsetDb), start)
+
+    const gain = this.toneEnvelope.gain
+    gain.setValueAtTime(0, start)
+    gain.linearRampToValueAtTime(1, start + fade)
+    gain.setValueAtTime(1, start + durationSec - fade)
+    gain.linearRampToValueAtTime(0, start + durationSec)
+
+    this.sweep = null
+    this.toneHz = hz
+    this.toneMode = 'hold'
     this.rampPinkMute()
   }
 
@@ -507,6 +547,7 @@ export class PreviewAudioEngine {
     this.lmMerge = null
     this.calMute = null
     this.toneEnvelope = null
+    this.toneOffset = null
     this.toneLevel = null
     this.musicMute = null
     this.sweep = null

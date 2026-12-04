@@ -12,6 +12,8 @@ export type SweepSettings = {
   secPerOct: number
   levelDb: number
   posHz: number
+  /** Pause and open the amount finder after each mark. */
+  findAmountAfterMark: boolean
 }
 
 export function defaultSweepSettings(): SweepSettings {
@@ -21,5 +23,6 @@ export function defaultSweepSettings(): SweepSettings {
     secPerOct: DEFAULT_SEC_PER_OCT,
     levelDb: DEFAULT_TONE_LEVEL_DB,
     posHz: SWEEP_DEFAULT_START_HZ,
+    findAmountAfterMark: true,
   }
 }

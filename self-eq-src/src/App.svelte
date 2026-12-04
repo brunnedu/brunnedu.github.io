@@ -42,6 +42,8 @@
   let sweepSettings = $state(defaultSweepSettings())
   let sweepRef = $state<ReturnType<typeof TrebleSweep>>()
   let markStartHz = $state<number | null>(null)
+  /** Band left out of the preview only, for with / without comparison. */
+  let previewMutedId: string | null = null
   let sweepCursorHz = $state<number | null>(null)
   let plotSampleRate = $state(48000)
   let reducedMotionPref = $state(false)
@@ -99,7 +101,10 @@
     if (engine.getContextState() === 'suspended') return
     // The treble step holds a fixed headroom so that boosts do not change the volume mid-session.
     const preampDb = wizardStep === 'sweep' ? Math.min(eq.preampDb, SWEEP_HEADROOM_DB) : eq.preampDb
-    engine.applyCanonicalEq(eq, preampDb)
+    const heard = previewMutedId
+      ? { ...eq, disabledChainIds: [...eq.disabledChainIds, previewMutedId] }
+      : eq
+    engine.applyCanonicalEq(heard, preampDb)
     engine.setUserMasterFromCanonical(0)
     engine.applyLoudnessCal(loudnessCalPayload())
   }
@@ -186,6 +191,12 @@
     calPlaying = false
     comparisonLoopOn = false
     pushLoudnessCalOnly()
+  }
+
+  function muteInPreview(bandId: string | null) {
+    if (bandId === previewMutedId) return
+    previewMutedId = bandId
+    syncEngine()
   }
 
   async function ensureSweepAudio(): Promise<boolean> {
@@ -620,9 +631,10 @@
       {engine}
       {eq}
       {setEq}
-      settings={sweepSettings}
+      bind:settings={sweepSettings}
       ensureAudio={ensureSweepAudio}
       onToneStart={onSweepToneStart}
+      onMuteInPreview={muteInPreview}
       reducedMotion={reducedMotionPref}
     />
   {/if}

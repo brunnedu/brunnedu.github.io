@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import type { PreviewAudioEngine, ToneStatus } from '../audio/previewEngine'
+  import { sideDistanceOct } from '../eq/amount'
+  import AmountFinder from './AmountFinder.svelte'
   import {
     CORRECTION_MAX_BOOST_DB,
     MAX_CORRECTIONS,
@@ -30,9 +32,10 @@
     engine,
     eq,
     setEq,
-    settings,
+    settings = $bindable(),
     ensureAudio,
     onToneStart,
+    onMuteInPreview,
     reducedMotion = false,
     cursorHz = $bindable(null),
     markStartHz = $bindable(null),
@@ -44,17 +47,20 @@
     ensureAudio: () => Promise<boolean>
     /** Lets the app silence other test signals first. */
     onToneStart: () => void
+    /** Hear the chain without one band (or restore it with null). */
+    onMuteInPreview: (bandId: string | null) => void
     reducedMotion?: boolean
     cursorHz?: number | null
     markStartHz?: number | null
   } = $props()
 
   let mode = $state<ToneStatus['mode']>('off')
-  /** A short sweep across one correction; leaves the main position where it was. */
-  let replaying = $state(false)
+  /** The correction open in the amount finder, and whether to sweep on afterwards. */
+  let tuning = $state<{ id: string; resume: boolean } | null>(null)
   let message = $state<string | null>(null)
   let mark = $state<{ kind: CorrectionKind; press: PressPoint; atMs: number } | null>(null)
 
+  const tuningBand = $derived(eq.corrections.find((b) => b.id === tuning?.id) ?? null)
   const corrections = $derived([...eq.corrections].sort((a, b) => a.freqHz - b.freqHz))
   const position = $derived(positionOfFreq(settings.posHz, settings.startHz, settings.endHz))
   const totalSec = $derived(Math.round(sweepSeconds(settings.startHz, settings.endHz, settings.secPerOct)))
@@ -70,14 +76,13 @@
   function readStatus(): ToneStatus {
     const status = engine.getToneStatus()
     mode = status.mode
-    if (!replaying) settings.posHz = clamp(status.hz, settings.startHz, settings.endHz)
-    cursorHz = status.mode === 'off' && replaying ? null : status.hz
-    if (status.mode === 'off') replaying = false
+    settings.posHz = clamp(status.hz, settings.startHz, settings.endHz)
+    cursorHz = status.hz
     return status
   }
 
   $effect(() => {
-    if (mode === 'off') return
+    if (mode === 'off' || tuningBand) return
     if (reducedMotion) {
       const id = setInterval(readStatus, 250)
       return () => clearInterval(id)
@@ -99,7 +104,6 @@
 
   async function play() {
     if (!(await prepare())) return
-    replaying = false
     let from = settings.posHz
     if (from >= settings.endHz * 0.999) from = settings.startHz
     engine.startSweep(from, settings.endHz, settings.secPerOct)
@@ -112,7 +116,6 @@
     readStatus()
     engine.stopTone()
     mode = 'off'
-    replaying = false
   }
 
   function togglePlay() {
@@ -129,8 +132,12 @@
   /** Move the tone by hand (slider, graph drag or arrow keys). */
   export async function scrubTo(hz: number) {
     const target = clamp(hz, settings.startHz, settings.endHz)
-    const wasSweeping = engine.getToneStatus().mode === 'sweep' && !replaying
-    replaying = false
+    // Moving by hand leaves the amount finder, keeping its changes.
+    if (tuning) {
+      tuning = null
+      await tick()
+    }
+    const wasSweeping = engine.getToneStatus().mode === 'sweep'
     settings.posHz = target
     if (!(await prepare())) return
     if (wasSweeping) engine.startSweep(target, settings.endHz, settings.secPerOct)
@@ -138,16 +145,37 @@
     readStatus()
   }
 
-  async function replay(band: EqBand) {
-    if (!(await prepare())) return
-    replaying = true
-    const half = Math.SQRT2
-    engine.startSweep(
-      Math.max(SWEEP_MIN_HZ, band.freqHz / half),
-      Math.min(SWEEP_MAX_HZ, band.freqHz * half),
-      settings.secPerOct,
+  function openFinder(id: string, resume: boolean) {
+    pause()
+    if (eq.disabledChainIds.includes(id)) setEnabled(id, true)
+    tuning = { id, resume }
+  }
+
+  async function closeFinder(band: EqBand) {
+    const resume = tuning?.resume
+    tuning = null
+    // Let the finder stop its own sound before the sweep starts again.
+    await tick()
+    mode = 'off'
+    cursorHz = null
+    if (!resume) return
+    // Pick up just below the corrected spot, which also lets you hear the result in context.
+    settings.posHz = clamp(
+      band.freqHz * Math.pow(2, -sideDistanceOct(band.q)),
+      settings.startHz,
+      settings.endHz,
     )
-    readStatus()
+    await play()
+  }
+
+  async function removeTuned(id: string) {
+    const resume = tuning?.resume
+    tuning = null
+    await tick()
+    mode = 'off'
+    cursorHz = null
+    remove(id)
+    if (resume) await play()
   }
 
   function pressPoint(status: ToneStatus): PressPoint {
@@ -156,6 +184,7 @@
 
   function startMark(kind: CorrectionKind) {
     if (mark) return
+    if (tuningBand) return
     const status = engine.getToneStatus()
     if (status.mode === 'off') {
       message = 'Play the sweep or drag the tone first, then mark.'
@@ -181,10 +210,17 @@
       (performance.now() - mark.atMs) / 1000,
       settings.secPerOct,
     )
+    const wasMoving = mark.press.moving
     mark = null
     markStartHz = null
     const band: EqBand = { id: `sw-${newBandId()}`, type: 'peaking', ...result }
+    const resume = status.mode === 'sweep' || wasMoving
     setEq({ ...eq, corrections: [...eq.corrections, band] })
+    if (settings.findAmountAfterMark) {
+      message = null
+      openFinder(band.id, resume)
+      return
+    }
     message = `${kind === 'peak' ? 'Cut' : 'Boost'} added at ${formatHz(band.freqHz)}. Adjust it below if needed.`
   }
 
@@ -241,6 +277,8 @@
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    // The amount finder has its own keys while it is open.
+    if (tuningBand) return
     if (e.ctrlKey || e.metaKey || e.altKey) return
     const el = e.target as HTMLElement
     const input = el instanceof HTMLInputElement ? el : null
@@ -358,6 +396,21 @@
     <span class="value">{formatHz(settings.posHz)}</span>
   </div>
 
+  {#if tuningBand}
+    {#key tuningBand.id}
+      <AmountFinder
+        {engine}
+        {eq}
+        band={tuningBand}
+        {prepare}
+        onChange={(patch) => update(tuningBand.id, patch)}
+        onDone={() => void closeFinder(tuningBand)}
+        onRemove={() => void removeTuned(tuningBand.id)}
+        onMuteInPreview={(muted) => onMuteInPreview(muted ? tuningBand.id : null)}
+        onCursor={(hz) => (cursorHz = hz)}
+      />
+    {/key}
+  {:else}
   <div class="row">
     <button type="button" class="primary" onclick={togglePlay}>
       {mode === 'sweep' ? 'Pause' : 'Play sweep'}
@@ -386,6 +439,11 @@
     {/each}
   </div>
   <p class="meta">Space plays or pauses · ← → move the tone (Shift for bigger steps) · Esc cancels a mark</p>
+  <label class="check">
+    <input type="checkbox" bind:checked={settings.findAmountAfterMark} />
+    Pause after each mark to find the right amount
+  </label>
+  {/if}
 
   {#if message}
     <p class="message" role="status">{message}</p>
@@ -411,7 +469,7 @@
               <input type="checkbox" checked={on} onchange={(e) => setEnabled(band.id, e.currentTarget.checked)} />
               <strong>{band.gainDb > 0 ? 'Dip' : 'Peak'} · {formatHz(band.freqHz)}</strong>
             </label>
-            <button type="button" class="small" onclick={() => void replay(band)}>Replay area</button>
+            <button type="button" class="small" onclick={() => openFinder(band.id, false)}>Find amount</button>
             <button type="button" class="small danger" onclick={() => remove(band.id)}>Remove</button>
           </div>
           <label class="slider">
