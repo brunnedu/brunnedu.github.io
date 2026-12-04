@@ -39,6 +39,32 @@ body {
   pointer-events: auto;
 }
 
+/* ===== ACCESSIBILITY ===== */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 10;
+  padding: 0.6rem 1rem;
+  background: var(--secondary-color);
+  color: #fff;
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 600;
+  transition: top 0.2s ease;
+}
+
+.skip-link:focus {
+  top: 1rem;
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 3px solid var(--link-color);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
 /* ===== HERO SECTION ===== */
 .hero {
   min-height: 100vh;
@@ -104,6 +130,13 @@ body {
 .name-animation {
   margin-bottom: 0;
   text-align: center;
+  font-size: inherit;
+  font-weight: 400;
+  line-height: inherit;
+}
+
+.name-animation > span {
+  display: block;
 }
 
 .greeting,
@@ -250,14 +283,18 @@ body {
   box-shadow: 0 6px 16px rgba(9, 132, 227, 0.2);
 }
 
-.scroll-arrow i {
-  font-size: 1.2rem;
+.scroll-arrow {
   color: var(--secondary-color);
-  transition: var(--transition);
+  padding: 0;
+  font: inherit;
 }
 
-.scroll-arrow:hover i {
-  color: white;
+.scroll-arrow svg {
+  display: block;
+}
+
+.scroll-arrow:hover {
+  color: #fff;
 }
 
 @media (min-width: 900px) {
@@ -818,4 +855,24 @@ body > *:not(#particles-js) {
     height: 36px;
     margin-top: 0.5rem;
   }
+}
+
+/* ===== REDUCED MOTION ===== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  #particles-js {
+    display: none;
+  }
+}
+
+[tabindex='-1']:focus {
+  outline: none;
 }

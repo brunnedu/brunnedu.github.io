@@ -1,5 +1,7 @@
 // ===== UTILITY FUNCTIONS =====
 const isMobile = () => window.innerWidth <= 768;
+const prefersReducedMotion = () =>
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ===== SMOOTH SCROLLING =====
 document.addEventListener('DOMContentLoaded', () => {
@@ -13,9 +15,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (targetElement) {
         targetElement.scrollIntoView({
-          behavior: 'smooth',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
           block: 'start',
         });
+        // Move keyboard focus to the target so screen readers follow the jump
+        if (!targetElement.hasAttribute('tabindex')) {
+          targetElement.setAttribute('tabindex', '-1');
+        }
+        targetElement.focus({ preventScroll: true });
       }
     });
   });
@@ -36,7 +43,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }, observerOptions);
 
   // Observe all sections for fade-in animation
-  const sections = document.querySelectorAll('.section');
+  const sections = prefersReducedMotion() ? [] : document.querySelectorAll('.section');
   sections.forEach((section) => {
     section.style.opacity = '0';
     section.style.transform = 'translateY(30px)';
@@ -52,7 +59,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const aboutSection = document.getElementById('about-me');
       if (aboutSection) {
         aboutSection.scrollIntoView({
-          behavior: 'smooth',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
           block: 'start',
         });
       }
@@ -67,7 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ===== MOBILE-OPTIMIZED PARTICLES.JS CONFIGURATION =====
-  if (typeof particlesJS !== 'undefined') {
+  if (typeof particlesJS !== 'undefined' && !prefersReducedMotion()) {
     const particleConfig = {
       particles: {
         number: {

@@ -13,14 +13,54 @@
       gtag("config", "G-53X6D6WZQY");
     </script>
     <title>Dustin Brunner · Data &amp; AI Engineer</title>
-    <link rel="stylesheet" href="styles.css" />
-    <link
-      rel="stylesheet"
-      href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"
+    <meta
+      name="description"
+      content="Dustin Brunner is a Data &amp; AI Engineer at Unit8 in Zürich with an MSc in Computer Science from ETH Zürich, working on forecasting, data engineering, machine learning and LLM agents."
     />
+    <link rel="canonical" href="https://brunnedu.github.io/" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/assets/img/opt/apple-touch-icon.png" />
+
+    <meta property="og:type" content="profile" />
+    <meta property="og:url" content="https://brunnedu.github.io/" />
+    <meta property="og:title" content="Dustin Brunner · Data &amp; AI Engineer" />
+    <meta
+      property="og:description"
+      content="Data &amp; AI Engineer at Unit8, MSc Computer Science @ ETH Zürich. Forecasting, data engineering, ML and LLM agents."
+    />
+    <meta property="og:image" content="https://brunnedu.github.io/assets/img/opt/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Portrait of Dustin Brunner" />
+    <meta property="profile:first_name" content="Dustin" />
+    <meta property="profile:last_name" content="Brunner" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "name": "Dustin Brunner",
+        "url": "https://brunnedu.github.io/",
+        "image": "https://brunnedu.github.io/assets/img/opt/headshot_circle.webp",
+        "jobTitle": "Data & AI Engineer",
+        "worksFor": { "@type": "Organization", "name": "Unit8", "url": "https://unit8.co" },
+        "alumniOf": { "@type": "CollegeOrUniversity", "name": "ETH Zürich" },
+        "sameAs": [
+          "https://www.linkedin.com/in/dustinbrunner",
+          "https://github.com/brunnedu",
+          "https://scholar.google.com/citations?user=G4x3x_0AAAAJ"
+        ]
+      }
+    </script>
+
+    <link rel="preload" as="image" href="assets/img/opt/headshot_circle.webp" fetchpriority="high" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div id="particles-js"></div>
+    <a class="skip-link" href="#about-me">Skip to content</a>
+    <div id="particles-js" aria-hidden="true"></div>
 
     <header class="hero">
       <div class="container">
@@ -28,34 +68,34 @@
           <div class="hero-top">
             <div class="hero-main">
               <div class="hero-intro">
-                <div class="name-animation">
-                  <div class="greeting">Hi, I'm</div>
-                  <div class="name">Dustin</div>
-                  <div class="title-text">Data &amp; AI Engineer</div>
-                </div>
+                <h1 class="name-animation">
+                  <span class="greeting">Hi, I'm</span>
+                  <span class="name">Dustin</span>
+                  <span class="title-text">Data &amp; AI Engineer</span>
+                </h1>
                 <div class="subtitle">MSc Computer Science @ ETH Zürich</div>
               </div>
               <div class="headshot-container">
-                <img src="assets/img/headshot_circle.png" alt="Headshot" class="headshot" />
+                <img src="assets/img/opt/headshot_circle.webp" alt="Portrait of Dustin Brunner" class="headshot" width="560" height="560" fetchpriority="high" />
               </div>
               <div class="social-links-container">
                 <div class="social-links">
                   <a
                     href="https://www.linkedin.com/in/dustinbrunner"
-                    target="_blank"
+                    target="_blank" rel="noopener"
                     class="social-link"
                   >
-                    <img src="assets/img/linkedin_favicon.png" alt="LinkedIn" />
+                    <img src="assets/img/opt/linkedin_favicon.webp" alt="LinkedIn" width="28" height="28" />
                   </a>
-                  <a href="https://github.com/brunnedu" target="_blank" class="social-link">
-                    <img src="assets/img/github_favicon.png" alt="GitHub" />
+                  <a href="https://github.com/brunnedu" target="_blank" rel="noopener" class="social-link">
+                    <img src="assets/img/opt/github_favicon.webp" alt="GitHub" width="28" height="28" />
                   </a>
                   <a
                     href="https://scholar.google.com/citations?user=G4x3x_0AAAAJ"
-                    target="_blank"
+                    target="_blank" rel="noopener"
                     class="social-link"
                   >
-                    <img src="assets/img/google_scholar_favicon.png" alt="Google Scholar" />
+                    <img src="assets/img/opt/google_scholar_favicon.webp" alt="Google Scholar" width="28" height="28" />
                   </a>
                 </div>
               </div>
@@ -66,9 +106,11 @@
             <a href="#experience" class="quick-link">Experience</a>
             <a href="#projects" class="quick-link">Projects</a>
           </div>
-          <div class="scroll-arrow" id="scroll-arrow">
-            <i class="fas fa-chevron-down"></i>
-          </div>
+          <button type="button" class="scroll-arrow" id="scroll-arrow" aria-label="Scroll to About section">
+            <svg viewBox="0 0 448 512" width="18" height="18" aria-hidden="true" focusable="false">
+              <path fill="currentColor" d="M201.4 374.6c12.5 12.5 32.8 12.5 45.3 0l160-160c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 306.7 86.6 169.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l160 160z"/>
+            </svg>
+          </button>
         </div>
       </div>
     </header>
@@ -94,7 +136,7 @@
                 <strong>data engineering</strong>, and <strong>machine learning</strong> across
                 various industries, including logistics and energy. My work also includes experience
                 with <strong>LLM-based agents</strong> and open-source contributions to the
-                <a href="https://github.com/unit8co/darts" target="_blank" class="link-hover">
+                <a href="https://github.com/unit8co/darts" target="_blank" rel="noopener" class="link-hover">
                   <strong>Darts</strong> time series forecasting library</a
                 >, where I help improve and extend tools for modern time series modeling.
               </p>
@@ -105,7 +147,7 @@
                 developments in AI. Feel free to
                 <a
                   href="https://www.linkedin.com/in/dustinbrunner"
-                  target="_blank"
+                  target="_blank" rel="noopener"
                   class="link-hover"
                 >
                   connect with me</a
@@ -208,7 +250,7 @@
           <div class="timeline-item">
             <h3>
               Data & AI Engineer |
-              <a href="https://unit8.co" target="_blank" class="link-hover">Unit8</a>
+              <a href="https://unit8.co" target="_blank" rel="noopener" class="link-hover">Unit8</a>
             </h3>
             <div class="period">Sep 2025 - Present | Zürich, Switzerland</div>
             <div class="experience-content">
@@ -227,7 +269,7 @@
               Research Assistant |
               <a
                 href="https://oracle.com"
-                target="_blank"
+                target="_blank" rel="noopener"
                 class="link-hover"
                 >Oracle Labs</a
               >
@@ -251,7 +293,7 @@
           <div class="timeline-item">
             <h3>
               Data Scientist |
-              <a href="https://unit8.co" target="_blank" class="link-hover">Unit8</a>
+              <a href="https://unit8.co" target="_blank" rel="noopener" class="link-hover">Unit8</a>
             </h3>
             <div class="period">Sep 2021 - Aug 2022 | Zürich, Switzerland</div>
             <div class="experience-content">
@@ -319,7 +361,7 @@
               </div>
               <p class="hobby-side-card-text">
                 WhatsApp exports are a goldmine for interesting data. WhatsStats parses group chat exports
-                to visualize trends and quirks. One time it turned my friend groups chat history
+                to visualize trends and quirks. One time it turned my friend group's chat history
                 into a Kahoot quiz that got way more laughs than it deserved.
               </p>
               <a href="/whats-stats/" class="hobby-side-card-link">Open WhatsStats</a>
@@ -374,21 +416,21 @@
             Open-Source Contributor (Sep 2021 - Aug 2022; Oct 2025 - Present)
           </div>
           <div class="project-links">
-            <a href="https://unit8co.github.io/darts/" target="_blank" class="link-hover"
+            <a href="https://unit8co.github.io/darts/" target="_blank" rel="noopener" class="link-hover"
               >Documentation</a
             >
             |
-            <a href="https://arxiv.org/pdf/2110.03224" target="_blank" class="link-hover">Paper</a>
+            <a href="https://arxiv.org/pdf/2110.03224" target="_blank" rel="noopener" class="link-hover">Paper</a>
             |
-            <a href="https://github.com/unit8co/darts" target="_blank" class="link-hover">GitHub</a>
+            <a href="https://github.com/unit8co/darts" target="_blank" rel="noopener" class="link-hover">GitHub</a>
           </div>
           <div class="text-content">
             <p>
               Core contributor to the open-source time series forecasting library
-              <a href="https://github.com/unit8co/darts" target="_blank" class="link-hover"
+              <a href="https://github.com/unit8co/darts" target="_blank" rel="noopener" class="link-hover"
                 >Darts</a
               >
-              by <a href="https://unit8.co" target="_blank" class="link-hover">Unit8</a>. Optimized
+              by <a href="https://unit8.co" target="_blank" rel="noopener" class="link-hover">Unit8</a>. Optimized
               the most popular regression forecasting models by vectorizing computations achieving a
               speedup of up to 400x. I resumed contributing in Oct 2025 and continue to help maintain
               and extend the library.
@@ -401,7 +443,7 @@
             <code>pip install darts</code>
           </div>
           <div class="project-image">
-            <img src="assets/img/darts.png" alt="Darts Logo" />
+            <img src="assets/img/opt/darts.webp" alt="Darts Logo" width="1600" height="399" loading="lazy" decoding="async" />
           </div>
         </div>
 
@@ -409,26 +451,26 @@
           <h3>Recommender Systems for Swiss Politics</h3>
           <div class="project-type">Master's Thesis (Feb 2024 - Aug 2024)</div>
           <div class="project-links">
-            <a href="https://arxiv.org/abs/2505.13329v1" target="_blank" class="link-hover"
+            <a href="https://arxiv.org/abs/2505.13329v1" target="_blank" rel="noopener" class="link-hover"
               >Paper (arXiv)</a
             >
             |
-            <a href="https://www.smartvote.ch/" target="_blank" class="link-hover">Smartvote</a>
+            <a href="https://www.smartvote.ch/" target="_blank" rel="noopener" class="link-hover">Smartvote</a>
           </div>
           <div class="text-content">
             <p>
-              Identified 11 vulnerabilities in the swiss voting advice application
-              <a href="https://www.smartvote.ch/" target="_blank" class="link-hover">Smartvote</a>
+              Identified 11 vulnerabilities in the Swiss voting advice application
+              <a href="https://www.smartvote.ch/" target="_blank" rel="noopener" class="link-hover">Smartvote</a>
               with some allowing for more than 3.5x visibility gains for individual parties.
               Proposed 10 mitigations to significantly reduce or eliminate these vulnerabilities.
               Findings are being adopted in Smartvote's redesign for the next elections.
             </p>
           </div>
           <div class="technologies">
-            Python, Pandas, D-Tale, SciPy, Optuna, Plotly, LaTex, Notion
+            Python, Pandas, D-Tale, SciPy, Optuna, Plotly, LaTeX, Notion
           </div>
           <div class="project-image">
-            <img src="assets/img/rsfp_manipulation.png" alt="RSFP Manipulation" />
+            <img src="assets/img/opt/rsfp_manipulation.webp" alt="RSFP Manipulation" width="1600" height="533" loading="lazy" decoding="async" />
           </div>
         </div>
 
@@ -438,12 +480,12 @@
           <div class="project-links">
             <a
               href="https://pub.tik.ee.ethz.ch/students/2023-HS/GA-2023-09.pdf"
-              target="_blank"
+              target="_blank" rel="noopener"
               class="link-hover"
               >Report</a
             >
             |
-            <a href="https://www.datacomp.ai/" target="_blank" class="link-hover"
+            <a href="https://www.datacomp.ai/" target="_blank" rel="noopener" class="link-hover"
               >DataComp Website</a
             >
           </div>
@@ -460,7 +502,7 @@
             Pretraining)
           </div>
           <div class="project-image">
-            <img src="assets/img/datacomp_workflow.png" alt="DataComp Workflow" />
+            <img src="assets/img/opt/datacomp_workflow.webp" alt="DataComp Workflow" width="1600" height="491" loading="lazy" decoding="async" />
           </div>
         </div>
 
@@ -470,12 +512,12 @@
           <div class="project-links">
             <a
               href="http://b5-winning-in-basketball.course-xai-iml23.isginf.ch/"
-              target="_blank"
+              target="_blank" rel="noopener"
               class="link-hover"
               >Interactive Demo</a
             >
-            | <a href="https://rdcu.be/dXhu2" target="_blank" class="link-hover">Paper</a> |
-            <a href="https://github.com/brunnedu/BasketXplainer" target="_blank" class="link-hover"
+            | <a href="https://rdcu.be/dXhu2" target="_blank" rel="noopener" class="link-hover">Paper</a> |
+            <a href="https://github.com/brunnedu/BasketXplainer" target="_blank" rel="noopener" class="link-hover"
               >GitHub</a
             >
           </div>
@@ -487,10 +529,10 @@
             </p>
           </div>
           <div class="technologies">
-            Python, scikit-learn, SHAP, Flask, Javascript, React, Gitlab Pipelines
+            Python, scikit-learn, SHAP, Flask, JavaScript, React, GitLab Pipelines
           </div>
           <div class="project-image">
-            <img src="assets/img/basketxplainer_prediction.png" alt="BasketXplainer Prediction" />
+            <img src="assets/img/opt/basketxplainer_prediction.webp" alt="BasketXplainer Prediction" width="1600" height="399" loading="lazy" decoding="async" />
           </div>
         </div>
 
@@ -500,7 +542,7 @@
           <div class="project-links">
             <a
               href="https://pub.tik.ee.ethz.ch/students/2021-FS/BA-2021-17.pdf"
-              target="_blank"
+              target="_blank" rel="noopener"
               class="link-hover"
               >Report</a
             >
@@ -516,15 +558,15 @@
           </div>
           <div class="image-grid">
             <figure>
-              <img src="assets/img/winterthur.png" alt="Winterthur" />
+              <img src="assets/img/opt/winterthur.webp" alt="Winterthur" width="800" height="550" loading="lazy" decoding="async" />
               <figcaption>Winterthur, Switzerland</figcaption>
             </figure>
             <figure>
-              <img src="assets/img/surat.png" alt="Surat" />
+              <img src="assets/img/opt/surat.webp" alt="Surat" width="800" height="550" loading="lazy" decoding="async" />
               <figcaption>Surat, India</figcaption>
             </figure>
             <figure>
-              <img src="assets/img/dongguan.png" alt="Dongguan" />
+              <img src="assets/img/opt/dongguan.webp" alt="Dongguan" width="800" height="550" loading="lazy" decoding="async" />
               <figcaption>Dongguan, China</figcaption>
             </figure>
           </div>
@@ -577,7 +619,7 @@
       </div>
     </footer>
 
-    <script src="script.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/particles.js@2.0.0/particles.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/particles.js@2.0.0/particles.min.js"></script>
+    <script defer src="script.js"></script>
   </body>
 </html>
