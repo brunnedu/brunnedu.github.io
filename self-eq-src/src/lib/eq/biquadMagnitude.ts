@@ -1,6 +1,6 @@
 /**
  * Cascade magnitude (dB) for the canonical EQ chain, aligned with Web Audio biquad formulas
- * (RBJ / cookbook) and the same `sw-*` notch → peaking mapping as `applyBandToBiquad`.
+ * (RBJ / cookbook). Shelf Q means the same as in Equalizer APO's `LSC` / `HSC`.
  */
 
 import { bandsForChainActive, type CanonicalEq, type EqBand } from './canonicalEq'
@@ -25,17 +25,15 @@ function normalizeRaw(raw: {
   }
 }
 
-function shelfAlpha(A: number, w0: number, Q: number): number {
-  const sinw0 = Math.sin(w0)
-  const q = Math.max(Q, 1e-6)
-  return (sinw0 / 2) * Math.sqrt((A + 1 / A) * (1 / q - 1) + 2)
+function shelfAlpha(w0: number, Q: number): number {
+  return Math.sin(w0) / (2 * Math.max(Q, 1e-6))
 }
 
 function lowShelfRaw(fc: number, gainDb: number, Q: number, fs: number) {
   const A = Math.pow(10, gainDb / 40)
   const w0 = (2 * Math.PI * fc) / fs
   const cosw0 = Math.cos(w0)
-  const alpha = shelfAlpha(A, w0, Q)
+  const alpha = shelfAlpha(w0, Q)
   const sA = Math.sqrt(A)
   const b0 = A * ((A + 1) - (A - 1) * cosw0 + 2 * sA * alpha)
   const b1 = 2 * A * ((A - 1) - (A + 1) * cosw0)
@@ -50,7 +48,7 @@ function highShelfRaw(fc: number, gainDb: number, Q: number, fs: number) {
   const A = Math.pow(10, gainDb / 40)
   const w0 = (2 * Math.PI * fc) / fs
   const cosw0 = Math.cos(w0)
-  const alpha = shelfAlpha(A, w0, Q)
+  const alpha = shelfAlpha(w0, Q)
   const sA = Math.sqrt(A)
   const b0 = A * ((A + 1) + (A - 1) * cosw0 + 2 * sA * alpha)
   const b1 = -2 * A * ((A - 1) + (A + 1) * cosw0)
@@ -100,14 +98,10 @@ export function biquadMagDb(c: NormalizedBiquad, f: number, fs: number): number 
   return 20 * Math.log10(numMag / denMag)
 }
 
-function bandToCoeffs(band: EqBand, fs: number): NormalizedBiquad | null {
+export function bandToCoeffs(band: EqBand, fs: number): NormalizedBiquad | null {
   const fc = band.freqHz
   if (!(fc > 0) || fc >= fs / 2) return null
   const Q = Math.max(band.q, 1e-6)
-
-  if (band.type === 'notch' && band.id.startsWith('sw-')) {
-    return normalizeRaw(peakingRaw(fc, band.gainDb, Q, fs))
-  }
 
   switch (band.type) {
     case 'lowshelf':
@@ -151,8 +145,7 @@ export function peakEqChainMagnitudeDb(
   fs: number = PREAMP_SCAN_FS,
   pointCount: number = PREAMP_GRID_POINTS,
 ): number {
-  if (eq.eqBypass) return 0
-  const probe: CanonicalEq = { ...eq, preampDb: 0 }
+  const probe: CanonicalEq = { ...eq, preampDb: 0, eqBypass: false }
   const fMax = fs * 0.499
   const freqs = logSpacedFrequencies(20, fMax, pointCount)
   let peak = -Infinity

@@ -2,7 +2,6 @@
   import * as d3 from 'd3'
   import { eqChainMagnitudeDb, logSpacedFrequencies } from '../eq/biquadMagnitude'
   import type { CanonicalEq } from '../eq/canonicalEq'
-  import { SWEEP_F0_HZ, SWEEP_F1_HZ } from '../eq/sweep'
 
   let {
     eq,
@@ -10,12 +9,15 @@
     sweepCursorHz = null,
     markStartHz = null,
     reducedMotion = false,
+    onScrub,
   }: {
     eq: CanonicalEq
     sampleRate: number
     sweepCursorHz?: number | null
     markStartHz?: number | null
     reducedMotion?: boolean
+    /** When set, dragging across the graph reports the frequency under the pointer. */
+    onScrub?: (hz: number) => void
   } = $props()
 
   /** SVG mount only — do not replaceChildren on the wrapper that holds notes. */
@@ -24,6 +26,26 @@
   const fMin = 20
   const fMax = 20000
   const nPts = 240
+  const margin = { top: 12, right: 14, bottom: 36, left: 48 }
+
+  let dragging = false
+
+  function scrubFromPointer(e: PointerEvent) {
+    if (!onScrub || !svgHostEl) return
+    const svg = svgHostEl.querySelector('svg')
+    if (!svg) return
+    const rect = svg.getBoundingClientRect()
+    const innerW = rect.width - margin.left - margin.right
+    const t = Math.min(1, Math.max(0, (e.clientX - rect.left - margin.left) / innerW))
+    onScrub(fMin * Math.pow(fMax / fMin, t))
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if (!onScrub || e.button !== 0) return
+    dragging = true
+    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    scrubFromPointer(e)
+  }
 
   $effect(() => {
     const el = svgHostEl
@@ -33,7 +55,6 @@
       const rectW = el.getBoundingClientRect().width
       const width = Math.max(260, Math.min(1400, rectW > 1 ? rectW : el.clientWidth || 560))
       const height = 220
-      const margin = { top: 12, right: 14, bottom: 36, left: 48 }
       const innerW = width - margin.left - margin.right
       const innerH = height - margin.top - margin.bottom
 
@@ -153,25 +174,16 @@
           .attr('pointer-events', 'none')
       }
 
-      if (
-        markStartHz != null &&
-        sweepCursorHz != null &&
-        markStartHz > 0 &&
-        sweepCursorHz > 0 &&
-        !eq.eqBypass
-      ) {
+      if (markStartHz != null && sweepCursorHz != null && markStartHz > 0 && sweepCursorHz > 0) {
         shade(markStartHz, sweepCursorHz)
       }
 
-      if (markStartHz != null && markStartHz > 0 && !eq.eqBypass) {
+      if (markStartHz != null && markStartHz > 0) {
         vline(markStartHz, 'var(--text, #71717a)', 1, 0.85)
       }
 
-      if (sweepCursorHz != null && sweepCursorHz > 0 && !eq.eqBypass) {
-        const inSweepBand = sweepCursorHz >= SWEEP_F0_HZ * 0.95 && sweepCursorHz <= SWEEP_F1_HZ * 1.02
-        if (inSweepBand || markStartHz != null) {
-          vline(sweepCursorHz, 'var(--accent-border, #6366f1)', reducedMotion ? 1.25 : 1.5, 0.95)
-        }
+      if (sweepCursorHz != null && sweepCursorHz > 0) {
+        vline(sweepCursorHz, 'var(--accent-border, #6366f1)', reducedMotion ? 1.25 : 1.5, 0.95)
       }
     }
 
@@ -186,7 +198,17 @@
   {#if eq.eqBypass}
     <p class="plot-note">EQ off — flat line.</p>
   {/if}
-  <div class="plot-svg-host" bind:this={svgHostEl}></div>
+  <!-- Pointer shortcut only; the sweep position slider is the keyboard equivalent. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="plot-svg-host"
+    class:scrubbable={!!onScrub}
+    bind:this={svgHostEl}
+    onpointerdown={onPointerDown}
+    onpointermove={(e) => dragging && scrubFromPointer(e)}
+    onpointerup={() => (dragging = false)}
+    onpointercancel={() => (dragging = false)}
+  ></div>
 </div>
 
 <style>
@@ -198,6 +220,11 @@
   .plot-svg-host {
     width: 100%;
     min-height: 220px;
+  }
+
+  .scrubbable {
+    cursor: crosshair;
+    touch-action: none;
   }
 
   .plot-note {

@@ -31,7 +31,7 @@
     if (band.id.startsWith('__tilt_low')) return `Tilt · Lowshelf @ ${TILT_PIVOT_HZ} Hz`
     if (band.id.startsWith('__tilt_high')) return `Tilt · Highshelf @ ${TILT_PIVOT_HZ} Hz`
     if (band.id.startsWith('__lm_')) return `Loudness · ${Math.round(band.freqHz)} Hz`
-    if (band.id.startsWith('sw-')) return 'Sweep notch'
+    if (band.id.startsWith('sw-')) return band.gainDb > 0 ? 'Correction · dip fill' : 'Correction · peak cut'
     const t = band.type
     const typeLabel = t === 'lowshelf' ? 'Lowshelf' : t === 'highshelf' ? 'Highshelf' : t === 'peaking' ? 'Peaking' : 'Notch'
     return `Band · ${typeLabel}`
@@ -68,10 +68,10 @@
     }))
   }
 
-  function patchSweepNotch(id: string, bandPatch: Partial<EqBand>) {
+  function patchCorrection(id: string, bandPatch: Partial<EqBand>) {
     patch((prev) => ({
       ...prev,
-      sweepNotches: prev.sweepNotches.map((b) => (b.id === id ? { ...b, ...bandPatch } : b)),
+      corrections: prev.corrections.map((b) => (b.id === id ? { ...b, ...bandPatch } : b)),
     }))
   }
 
@@ -198,12 +198,12 @@
                 <input
                   type="number"
                   class="chain-num"
-                  min="4000"
-                  max="14000"
+                  min="20"
+                  max="20000"
                   step="1"
                   value={Math.round(band.freqHz)}
                   onchange={(e) =>
-                    patchSweepNotch(band.id, { freqHz: clamp(Number(e.currentTarget.value), 4000, 14000) })}
+                    patchCorrection(band.id, { freqHz: clamp(Number(e.currentTarget.value), 20, 20000) })}
                 />
               </label>
               <label class="chain-field">
@@ -211,25 +211,25 @@
                 <input
                   type="number"
                   class="chain-num"
-                  min="1"
+                  min="0.5"
                   max="40"
                   step="0.1"
-                  value={band.q}
+                  value={Number(band.q.toFixed(2))}
                   onchange={(e) =>
-                    patchSweepNotch(band.id, { q: clamp(Number(e.currentTarget.value), 1, 40) })}
+                    patchCorrection(band.id, { q: clamp(Number(e.currentTarget.value), 0.5, 40) })}
                 />
               </label>
               <label class="chain-field">
-                <span class="chain-field-label">Cut</span>
+                <span class="chain-field-label">Gain</span>
                 <input
                   type="number"
                   class="chain-num"
                   min="-24"
-                  max="-0.5"
+                  max="6"
                   step="0.5"
                   value={band.gainDb}
                   onchange={(e) =>
-                    patchSweepNotch(band.id, { gainDb: clamp(Number(e.currentTarget.value), -24, -0.5) })}
+                    patchCorrection(band.id, { gainDb: clamp(Number(e.currentTarget.value), -24, 6) })}
                 />
               </label>
             </div>

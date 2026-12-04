@@ -20,13 +20,9 @@
     type LoudnessCalRoute,
     type LoudnessTestFreq,
   } from './lib/eq/loudness'
-  import {
-    freqFromNormalizedT,
-    MAX_SWEEP_NOTCHES,
-    notchParamsFromMarkFrequencies,
-    SWEEP_DURATION_PRESETS,
-    type SweepDurationPreset,
-  } from './lib/eq/sweep'
+  import { SWEEP_HEADROOM_DB } from './lib/eq/sweep'
+  import TrebleSweep from './lib/sweep/TrebleSweep.svelte'
+  import { defaultSweepSettings } from './lib/sweep/settings'
   import ResponsePlot from './lib/viz/ResponsePlot.svelte'
   import ChainInspector from './lib/viz/ChainInspector.svelte'
   import { exportPeaceTxt } from './lib/peace/exportPeace'
@@ -43,20 +39,12 @@
   let calRoute = $state<LoudnessCalRoute>('reference')
   let calTestFreq = $state<LoudnessTestFreq>(3000)
 
-  let sweepPlayingUi = $state(false)
-  let sweepUiTimer: ReturnType<typeof setTimeout> | null = null
-  let markStartSample = $state<{ freqHz: number; elapsedSec: number } | null>(null)
-  let sweepMessage = $state<string | null>(null)
+  let sweepSettings = $state(defaultSweepSettings())
+  let sweepRef = $state<ReturnType<typeof TrebleSweep>>()
+  let markStartHz = $state<number | null>(null)
   let sweepCursorHz = $state<number | null>(null)
   let plotSampleRate = $state(48000)
   let reducedMotionPref = $state(false)
-
-  let sweepDurationSec = $state<SweepDurationPreset>(30)
-  /** Normalized sweep position 0…1 (scrub / play start). */
-  let sweepNormT = $state(0)
-  let sweepScrubbing = $state(false)
-  /** Manual sine preview after scrub (keeps playing at release — use Stop to silence). */
-  let sweepManualPreviewUi = $state(false)
 
   let comparisonLoopOn = $state(false)
   let comparisonSegmentSec = $state(1.5)
@@ -73,7 +61,7 @@
   const WIZARD_STEPS: { id: WizardStepId; title: string }[] = [
     { id: 'listenTilt', title: 'Listening & Tilt' },
     { id: 'loudness', title: 'Loudness Match' },
-    { id: 'sweep', title: 'Treble Sweep' },
+    { id: 'sweep', title: 'Treble by Ear' },
     { id: 'peq', title: 'Parametric EQ' },
     { id: 'wrapup', title: 'Export' },
   ]
@@ -109,7 +97,9 @@
 
   function syncEngine() {
     if (engine.getContextState() === 'suspended') return
-    engine.applyCanonicalEq(eq)
+    // The treble step holds a fixed headroom so that boosts do not change the volume mid-session.
+    const preampDb = wizardStep === 'sweep' ? Math.min(eq.preampDb, SWEEP_HEADROOM_DB) : eq.preampDb
+    engine.applyCanonicalEq(eq, preampDb)
     engine.setUserMasterFromCanonical(0)
     engine.applyLoudnessCal(loudnessCalPayload())
   }
@@ -148,7 +138,7 @@
   async function togglePink() {
     await initAudio()
     syncFromEngine()
-    if (sweepPlayingUi) stopUserSweep()
+    engine.stopTone()
     pinkPlaying = !pinkPlaying
     if (pinkPlaying) calPlaying = false
     engine.setPinkAudible(pinkPlaying)
@@ -190,125 +180,18 @@
     setEq({ ...eq, eqBypass: !eq.eqBypass })
   }
 
-  function clearSweepUiTimer() {
-    if (sweepUiTimer !== null) {
-      clearTimeout(sweepUiTimer)
-      sweepUiTimer = null
-    }
-  }
-
-  function stopUserSweep() {
-    clearSweepUiTimer()
-    engine.stopLogSweep()
-    engine.stopSweepManualPreview()
-    sweepManualPreviewUi = false
-    sweepPlayingUi = false
-    sweepNormT = 0
-    markStartSample = null
-    sweepMessage = null
-    pushLoudnessCalOnly()
-    syncFromEngine()
-  }
-
-  function scheduleSweepEndTimer() {
-    clearSweepUiTimer()
-    const ms = sweepDurationSec * 1000
-    const remainFrac = Math.max(0, 1 - sweepNormT)
-    sweepUiTimer = setTimeout(() => {
-      sweepUiTimer = null
-      sweepPlayingUi = false
-      engine.setPinkAudible(pinkPlaying)
-      pushLoudnessCalOnly()
-      syncFromEngine()
-    }, remainFrac * ms + 120)
-  }
-
-  async function toggleSweepPlayPause() {
-    await initAudio()
-    syncFromEngine()
-    if (contextLabel === 'suspended' || calPlaying) return
-    if (sweepPlayingUi) {
-      const n = engine.pauseLogSweep()
-      clearSweepUiTimer()
-      sweepPlayingUi = false
-      if (n !== null) sweepNormT = n
-      engine.setPinkAudible(pinkPlaying)
-      pushLoudnessCalOnly()
-      syncFromEngine()
-      return
-    }
-    if (sweepManualPreviewUi) {
-      engine.stopSweepManualPreview()
-      sweepManualPreviewUi = false
-      engine.setPinkAudible(pinkPlaying)
-      pushLoudnessCalOnly()
-      syncFromEngine()
-      return
-    }
-    sweepMessage = null
+  /** Silence loudness calibration before the sweep tone starts. */
+  function onSweepToneStart() {
+    if (!calPlaying) return
     calPlaying = false
     comparisonLoopOn = false
     pushLoudnessCalOnly()
-    clearSweepUiTimer()
-    engine.stopLogSweep()
-    engine.stopSweepManualPreview()
-    sweepManualPreviewUi = false
-    sweepPlayingUi = true
-    engine.startLogSweep(sweepDurationSec, sweepNormT)
-    scheduleSweepEndTimer()
   }
 
-  function markSweepStart() {
-    sweepMessage = null
-    const s = engine.getSweepMarkSample()
-    if (!s) {
-      sweepMessage = 'Press Play sweep first, then mark while the sweep is running.'
-      return
-    }
-    markStartSample = s
-    sweepMessage = `Start marked ≈ ${Math.round(s.freqHz)} Hz — press Mark again past the peak end.`
-  }
-
-  function markSweepEnd() {
-    sweepMessage = null
-    const end = engine.getSweepMarkSample()
-    if (!markStartSample || !end) {
-      sweepMessage = 'Mark start first, then press Mark again while the sweep is still running.'
-      return
-    }
-    if (end.elapsedSec <= markStartSample.elapsedSec) {
-      sweepMessage = 'End must be after start in time (scrub forward, then Play sweep).'
-      return
-    }
-    if (eq.sweepNotches.length >= MAX_SWEEP_NOTCHES) {
-      sweepMessage = `Maximum ${MAX_SWEEP_NOTCHES} resonance notches.`
-      return
-    }
-    const p = notchParamsFromMarkFrequencies(markStartSample.freqHz, end.freqHz)
-    markStartSample = null
-    const band: EqBand = {
-      id: `sw-${newBandId()}`,
-      type: 'notch',
-      freqHz: p.freqHz,
-      q: p.q,
-      gainDb: p.gainDb,
-    }
-    setEq({ ...eq, sweepNotches: [...eq.sweepNotches, band] })
-    sweepMessage = `Added notch ≈ ${Math.round(p.freqHz)} Hz — refine cut / Q / frequency below.`
-  }
-
-  function updateSweepNotch(id: string, patch: Partial<EqBand>) {
-    setEq({
-      ...eq,
-      sweepNotches: eq.sweepNotches.map((b) => (b.id === id ? { ...b, ...patch } : b)),
-    })
-  }
-
-  function removeSweepNotch(id: string) {
-    setEq({
-      ...eq,
-      sweepNotches: eq.sweepNotches.filter((b) => b.id !== id),
-    })
+  async function ensureSweepAudio(): Promise<boolean> {
+    await initAudio()
+    syncFromEngine()
+    return engine.getContextState() === 'running'
   }
 
   async function toggleCalPlay() {
@@ -317,7 +200,7 @@
     calPlaying = !calPlaying
     if (!calPlaying) comparisonLoopOn = false
     if (calPlaying) {
-      stopUserSweep()
+      engine.stopTone()
       engine.setPinkAudible(false)
     } else if (pinkPlaying) {
       engine.setPinkAudible(true)
@@ -353,57 +236,6 @@
   function onLoudnessQModeChange(e: Event) {
     const v = (e.currentTarget as HTMLSelectElement).value as LoudnessMatchQMode
     setEq({ ...eq, loudnessMatchQMode: v })
-  }
-
-  function onSweepDurationPick(sec: SweepDurationPreset) {
-    if (sweepPlayingUi) {
-      const n = engine.pauseLogSweep()
-      clearSweepUiTimer()
-      sweepPlayingUi = false
-      if (n !== null) sweepNormT = n
-      engine.setPinkAudible(pinkPlaying)
-      pushLoudnessCalOnly()
-    }
-    if (sweepManualPreviewUi) {
-      engine.stopSweepManualPreview()
-      sweepManualPreviewUi = false
-      engine.setPinkAudible(pinkPlaying)
-      pushLoudnessCalOnly()
-    }
-    sweepDurationSec = sec
-    syncFromEngine()
-  }
-
-  function onMarkSweepButton() {
-    if (markStartSample) markSweepEnd()
-    else markSweepStart()
-  }
-
-  async function onSweepSliderInput(e: Event) {
-    const t = Number((e.currentTarget as HTMLInputElement).value)
-    sweepNormT = t
-    await initAudio()
-    syncFromEngine()
-    if (contextLabel === 'suspended') return
-    if (sweepPlayingUi) {
-      engine.seekLogSweep(t)
-      scheduleSweepEndTimer()
-    } else if (sweepManualPreviewUi) {
-      engine.setSweepManualHz(freqFromNormalizedT(t, sweepDurationSec))
-    }
-  }
-
-  function clearSweepMark() {
-    markStartSample = null
-    sweepMessage = null
-  }
-
-  function onSweepSliderPointerDown() {
-    sweepScrubbing = true
-  }
-
-  function onSweepSliderPointerUp() {
-    sweepScrubbing = false
   }
 
   async function onMusicFile(e: Event) {
@@ -464,7 +296,7 @@
     const blob = new Blob([exportPeaceTxt(eq)], { type: 'text/plain;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = 'self-eq-peace.txt'
+    a.download = 'self-eq.txt'
     a.click()
     URL.revokeObjectURL(a.href)
   }
@@ -486,12 +318,7 @@
         const parsed = parseCanonicalEqJson(text)
         eq = withAutoPreamp(parsed)
         calPlaying = false
-        clearSweepUiTimer()
-        sweepPlayingUi = false
-        markStartSample = null
-        engine.stopLogSweep()
-        engine.stopSweepManualPreview()
-        sweepManualPreviewUi = false
+        engine.stopTone()
         engine.stopUserMusic()
         musicPlaying = false
         musicLoadedOk = false
@@ -544,33 +371,8 @@
   })
 
   $effect(() => {
-    if (!sweepPlayingUi) {
-      sweepCursorHz = null
-      return
-    }
-    let rafId = 0
-    let intervalId: ReturnType<typeof setInterval> | null = null
-    const tick = () => {
-      const s = engine.getSweepMarkSample()
-      sweepCursorHz = s?.freqHz ?? null
-      if (s && !sweepScrubbing) {
-        const T = engine.getSweepDurationSec()
-        if (T > 0) sweepNormT = s.elapsedSec / T
-      }
-    }
-    tick()
-    if (reducedMotionPref) {
-      intervalId = setInterval(tick, 250)
-      return () => {
-        if (intervalId !== null) clearInterval(intervalId)
-      }
-    }
-    const loop = () => {
-      tick()
-      rafId = requestAnimationFrame(loop)
-    }
-    rafId = requestAnimationFrame(loop)
-    return () => cancelAnimationFrame(rafId)
+    void wizardStep
+    untrack(() => syncEngine())
   })
 
   onMount(() => {
@@ -587,7 +389,6 @@
   })
 
   onDestroy(() => {
-    clearSweepUiTimer()
     engine.dispose()
   })
 </script>
@@ -600,6 +401,11 @@
       then fine-tune. The <strong>Target Curve</strong>, chain list, and export are <strong>below</strong> each step.
       <strong>Tap Play</strong> (or any step that plays sound)
       to start audio.
+    </p>
+    <p class="setup-note">
+      <strong>Using Equalizer APO or another system EQ?</strong> Leave your usual profile on and don't change it during
+      the session. SelfEQ adds corrections on top and exports only those. Turn off any earlier SelfEQ export first,
+      and don't import your system profile here, or it applies twice.
     </p>
   </header>
 
@@ -670,7 +476,7 @@
     </p>
 
     <p class="hint tilt-hint-after-pink">
-      <strong>Bypass EQ</strong> compares flat sound at the same volume.
+      <strong>Bypass SelfEQ</strong> compares without SelfEQ's changes at the same level. A system EQ stays on.
     </p>
     <div class="control">
       <label for="tilt">Tilt (dB)</label>
@@ -692,7 +498,7 @@
     </p>
     <label class="bypass-label">
       <input type="checkbox" checked={eq.eqBypass} onchange={() => toggleBypass()} />
-      Bypass EQ (flat)
+      Bypass SelfEQ
     </label>
   </section>
   {/if}
@@ -707,7 +513,7 @@
       <button
         type="button"
         onclick={() => void toggleCalPlay()}
-        disabled={contextLabel === 'suspended' || sweepPlayingUi}
+        disabled={contextLabel === 'suspended'}
       >
         {calPlaying ? 'Stop calibration tone' : 'Play calibration tone'}
       </button>
@@ -807,132 +613,18 @@
   </section>
   {/if}
   {#if wizardStep === 'sweep'}
-  <section class="panel" aria-labelledby="phase5-heading">
-    <h2 id="phase5-heading">Treble Sweep</h2>
-    <p class="hint">
-      Play the sweep and listen for ringing or harsh spots. <strong>Mark start</strong> then <strong>Mark end</strong>
-      on the same peak (up to {MAX_SWEEP_NOTCHES} times). Use duration and the position slider to linger where it
-      bothers you.
-    </p>
-    <div class="sweep-duration-row" role="group" aria-label="Sweep duration">
-      {#each SWEEP_DURATION_PRESETS as sec (sec)}
-        <button
-          type="button"
-          class="chip"
-          class:chip-active={sweepDurationSec === sec}
-          onclick={() => onSweepDurationPick(sec)}
-        >
-          {sec}s
-        </button>
-      {/each}
-    </div>
-    <div class="control sweep-pos-control">
-      <label for="sweep-pos">Sweep position (start / scrub)</label>
-      <input
-        id="sweep-pos"
-        type="range"
-        min="0"
-        max="1"
-        step="0.001"
-        value={sweepNormT}
-        onpointerdown={onSweepSliderPointerDown}
-        onpointerup={onSweepSliderPointerUp}
-        oninput={onSweepSliderInput}
-      />
-      <span class="value mono"
-        >{Math.round(freqFromNormalizedT(sweepNormT, sweepDurationSec))} Hz</span
-      >
-    </div>
-    <div class="actions sweep-actions">
-      <div class="sweep-actions-row">
-        <button
-          type="button"
-          class:primary={!sweepPlayingUi && !sweepManualPreviewUi}
-          onclick={() => void toggleSweepPlayPause()}
-          disabled={contextLabel === 'suspended' || calPlaying}
-        >
-          {sweepPlayingUi || sweepManualPreviewUi ? 'Pause' : 'Play sweep'}
-        </button>
-        <button
-          type="button"
-          class="small"
-          onclick={stopUserSweep}
-          disabled={contextLabel === 'suspended' ||
-            (!sweepPlayingUi && !sweepManualPreviewUi && !markStartSample)}
-        >
-          Reset sweep
-        </button>
-      </div>
-      <div class="sweep-actions-row">
-        <button
-          type="button"
-          onclick={onMarkSweepButton}
-          disabled={!sweepPlayingUi}
-          aria-label={markStartSample ? 'Mark resonance end' : 'Mark resonance start'}
-        >
-          {markStartSample ? 'Mark end' : 'Mark start'}
-        </button>
-        <button type="button" class="small" onclick={clearSweepMark} disabled={!markStartSample}>Clear mark</button>
-      </div>
-    </div>
-    {#if sweepMessage}
-      <p class="sweep-msg" role="status">{sweepMessage}</p>
-    {/if}
-    {#if eq.sweepNotches.length > 0}
-      <h3 class="subheading-small">Notches</h3>
-      <div class="band-list">
-        {#each eq.sweepNotches as notch (notch.id)}
-          <fieldset class="band-card sweep-notch-card">
-            <legend>Notch</legend>
-            <div class="band-row">
-              <button type="button" class="small danger" onclick={() => removeSweepNotch(notch.id)}>Remove</button>
-            </div>
-            <div class="band-sliders">
-              <label>
-                Hz
-                <input
-                  type="range"
-                  min="4000"
-                  max="14000"
-                  step="1"
-                  value={notch.freqHz}
-                  oninput={(e) =>
-                    updateSweepNotch(notch.id, { freqHz: Number((e.currentTarget as HTMLInputElement).value) })}
-                />
-                <span class="mono">{Math.round(notch.freqHz)}</span>
-              </label>
-              <label>
-                Q
-                <input
-                  type="range"
-                  min="1"
-                  max="40"
-                  step="0.1"
-                  value={notch.q}
-                  oninput={(e) =>
-                    updateSweepNotch(notch.id, { q: Number((e.currentTarget as HTMLInputElement).value) })}
-                />
-                <span class="mono">{notch.q.toFixed(1)}</span>
-              </label>
-              <label>
-                Cut (dB)
-                <input
-                  type="range"
-                  min="-24"
-                  max="-0.5"
-                  step="0.5"
-                  value={notch.gainDb}
-                  oninput={(e) =>
-                    updateSweepNotch(notch.id, { gainDb: Number((e.currentTarget as HTMLInputElement).value) })}
-                />
-                <span class="mono">{notch.gainDb.toFixed(1)}</span>
-              </label>
-            </div>
-          </fieldset>
-        {/each}
-      </div>
-    {/if}
-  </section>
+    <TrebleSweep
+      bind:this={sweepRef}
+      bind:cursorHz={sweepCursorHz}
+      bind:markStartHz
+      {engine}
+      {eq}
+      {setEq}
+      settings={sweepSettings}
+      ensureAudio={ensureSweepAudio}
+      onToneStart={onSweepToneStart}
+      reducedMotion={reducedMotionPref}
+    />
   {/if}
   {#if wizardStep === 'peq'}
   <section class="panel" aria-labelledby="peq-heading">
@@ -1008,8 +700,20 @@
   <section class="panel" aria-labelledby="wrapup-heading">
     <h2 id="wrapup-heading">Export</h2>
     <p class="hint">
-      Optional: load a familiar track and A/B with <strong>Bypass EQ</strong> (Listening & Tilt). Export from the target section
-      below when you are done.
+      Optional: load a familiar track and A/B with <strong>Bypass SelfEQ</strong> (Listening & Tilt).
+    </p>
+    <h3 class="subheading-small">Add to Equalizer APO</h3>
+    <p class="hint">
+      The export holds <strong>only SelfEQ's changes</strong>, with a preamp that covers its own boosts.
+    </p>
+    <ol class="export-steps">
+      <li>Download <code>self-eq.txt</code> and put it in Equalizer APO's <code>config</code> folder.</li>
+      <li>In <code>config.txt</code>, add <code>Include: self-eq.txt</code> after your usual profile.</li>
+      <li>Before redoing a session, remove or comment out that line.</li>
+    </ol>
+    <p class="hint">
+      In Peace, importing this file is likely to replace your current profile instead of adding to it, so save that
+      profile first.
     </p>
     <h3 class="subheading-small" id="music-heading">Reference music</h3>
     <div class="actions">
@@ -1046,9 +750,10 @@
       <ResponsePlot
         {eq}
         sampleRate={plotSampleRate}
-        sweepCursorHz={sweepCursorHz}
-        markStartHz={markStartSample?.freqHz ?? null}
+        {sweepCursorHz}
+        {markStartHz}
         reducedMotion={reducedMotionPref}
+        onScrub={wizardStep === 'sweep' ? (hz) => void sweepRef?.scrubTo(hz) : undefined}
       />
       <ChainInspector eq={eq} patch={(fn) => setEq(fn(eq))} />
       <p class="side-meta">
@@ -1195,6 +900,22 @@
     color: var(--text);
     font-size: 0.95rem;
     line-height: 1.45;
+  }
+
+  .setup-note {
+    margin: 0.75rem 0 0;
+    padding: 0.6rem 0.8rem;
+    border: 1px solid var(--accent-border);
+    border-radius: 8px;
+    font-size: 0.85rem;
+    line-height: 1.45;
+  }
+
+  .export-steps {
+    margin: 0 0 1rem;
+    padding-left: 1.25rem;
+    font-size: 0.9rem;
+    line-height: 1.6;
   }
 
   .panel {
@@ -1385,26 +1106,6 @@
     margin-top: 0.35rem;
   }
 
-  .sweep-actions {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.45rem;
-  }
-
-  .sweep-actions-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: center;
-  }
-
-  .sweep-msg {
-    margin: 0.5rem 0 0;
-    font-size: 0.9rem;
-    line-height: 1.4;
-    color: var(--text-h);
-  }
-
   .subheading-small {
     margin: 1rem 0 0.5rem;
     font-size: 1rem;
@@ -1529,17 +1230,6 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
-  }
-
-  .sweep-duration-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    margin-bottom: 0.75rem;
-  }
-
-  .sweep-pos-control .value {
-    min-width: 5.5rem;
   }
 
   .comparison-loop {

@@ -55,25 +55,30 @@ export function createWhiteNoiseBuffer(ctx: BaseAudioContext, durationSec: numbe
   return buffer
 }
 
-import { preampDbFromCascadePeak } from '../eq/biquadMagnitude'
-import {
-  bandsForChainActive,
-  defaultLoudnessMatchDb,
-  type CanonicalEq,
-  type EqBand,
-} from '../eq/canonicalEq'
+import { bandsForChainActive, type CanonicalEq, type EqBand } from '../eq/canonicalEq'
 import {
   LOUDNESS_REFERENCE_HZ,
   thirdOctaveBandpassQ,
   type LoudnessCalUi,
 } from '../eq/loudness'
-import {
-  DEFAULT_SWEEP_DURATION_SEC,
-  logSweepFreqAtElapsed,
-  SWEEP_F0_HZ,
-  SWEEP_F1_HZ,
-} from '../eq/sweep'
-import { applyBandToBiquad } from '../eq/applyBandToBiquad'
+import { DEFAULT_TONE_LEVEL_DB, freqAfter, sweepSeconds } from '../eq/sweep'
+import { applyBandToBiquad, createFilterNode, needsFixedCoefficients } from '../eq/applyBandToBiquad'
+
+export type ToneStatus = { mode: 'off' | 'hold' | 'sweep'; hz: number }
+
+/** One built filter cascade with its own output gain, so a replacement can be crossfaded in. */
+type EqChain = { signature: string; input: AudioNode; output: GainNode; nodes: AudioNode[] }
+
+const CROSSFADE_SEC = 0.02
+const TONE_FADE_IN_SEC = 0.08
+const TONE_FADE_OUT_SEC = 0.03
+
+function rampTo(param: AudioParam, value: number, now: number, durationSec: number): void {
+  const from = param.value
+  param.cancelScheduledValues(now)
+  param.setValueAtTime(from, now)
+  param.linearRampToValueAtTime(value, now + durationSec)
+}
 
 /**
  * Preview: pink + optional calibration tones → preamp → PEQ → master (or bypass).
@@ -82,9 +87,10 @@ export class PreviewAudioEngine {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
   private preampGain: GainNode | null = null
+  private bypassGain: GainNode | null = null
   private pinkMute: GainNode | null = null
   private pinkSource: AudioBufferSourceNode | null = null
-  private eqNodes: BiquadFilterNode[] = []
+  private chain: EqChain | null = null
 
   private whiteSource: AudioBufferSourceNode | null = null
   private bpFilter: BiquadFilterNode | null = null
@@ -96,16 +102,15 @@ export class PreviewAudioEngine {
   private lmMerge: GainNode | null = null
   private calMute: GainNode | null = null
 
-  private sweepOsc: OscillatorNode | null = null
-  private sweepMute: GainNode | null = null
-  private sweepT0: number | null = null
-  /** True while log sweep is running (mutes pink). */
-  private sweepIsActive = false
-  private sweepEndTimer: ReturnType<typeof setTimeout> | null = null
-  /** Active auto-sweep length in seconds (may be any positive value from UI). */
-  private sweepDurationActive: number = DEFAULT_SWEEP_DURATION_SEC
-  /** Sine at scrubbed frequency while sweep is not auto-playing (explore band). */
-  private sweepManualAudible = false
+  private toneOsc: OscillatorNode | null = null
+  /** On/off envelope of the sweep tone. */
+  private toneEnvelope: GainNode | null = null
+  /** User-set level of the sweep tone. */
+  private toneLevel: GainNode | null = null
+  private toneLevelDb = DEFAULT_TONE_LEVEL_DB
+  private toneMode: ToneStatus['mode'] = 'off'
+  private toneHz = 1000
+  private sweep: { fromHz: number; t0: number; endT: number; secPerOct: number; toHz: number } | null = null
 
   private musicMute: GainNode | null = null
   private musicSource: AudioBufferSourceNode | null = null
@@ -159,7 +164,12 @@ export class PreviewAudioEngine {
 
     this.preampGain = this.ctx.createGain()
     this.preampGain.gain.value = 1
-    this.preampGain.connect(this.masterGain)
+
+    // Bypass shares the preamp, so flat and EQ'd sound are compared at the same level.
+    this.bypassGain = this.ctx.createGain()
+    this.bypassGain.gain.value = 0
+    this.preampGain.connect(this.bypassGain)
+    this.bypassGain.connect(this.masterGain)
 
     this.pinkMute = this.ctx.createGain()
     this.pinkMute.gain.value = 0
@@ -218,15 +228,18 @@ export class PreviewAudioEngine {
     this.lmMerge.connect(this.calMute)
     this.calMute.connect(this.preampGain)
 
-    this.sweepOsc = this.ctx.createOscillator()
-    this.sweepOsc.type = 'sine'
-    this.sweepOsc.frequency.value = SWEEP_F0_HZ
-    this.sweepOsc.start(0)
+    this.toneOsc = this.ctx.createOscillator()
+    this.toneOsc.type = 'sine'
+    this.toneOsc.frequency.value = this.toneHz
+    this.toneOsc.start(0)
 
-    this.sweepMute = this.ctx.createGain()
-    this.sweepMute.gain.value = 0
-    this.sweepOsc.connect(this.sweepMute)
-    this.sweepMute.connect(this.preampGain)
+    this.toneEnvelope = this.ctx.createGain()
+    this.toneEnvelope.gain.value = 0
+    this.toneLevel = this.ctx.createGain()
+    this.toneLevel.gain.value = dbToLinear(this.toneLevelDb)
+    this.toneOsc.connect(this.toneEnvelope)
+    this.toneEnvelope.connect(this.toneLevel)
+    this.toneLevel.connect(this.preampGain)
 
     this.musicMute = this.ctx.createGain()
     this.musicMute.gain.value = 0
@@ -236,100 +249,61 @@ export class PreviewAudioEngine {
   }
 
   /**
-   * Rebuilds routing: bypass → pink + cal → master; else → preamp → EQ → master, with pink + cal into preamp.
+   * Updates filter values in place where possible. The cascade is only rebuilt (and crossfaded)
+   * when its structure changes. `preampDb` may be lower than `eq.preampDb` to hold a fixed level.
    */
-  applyCanonicalEq(eq: CanonicalEq): void {
-    if (!this.ctx || !this.preampGain || !this.masterGain || !this.pinkMute || !this.calMute || !this.sweepMute) return
+  applyCanonicalEq(eq: CanonicalEq, preampDb: number = eq.preampDb): void {
+    if (!this.ctx || !this.preampGain || !this.bypassGain || !this.masterGain) return
+    const now = this.ctx.currentTime
 
-    for (const n of this.eqNodes) {
+    this.preampGain.gain.setTargetAtTime(dbToLinear(preampDb), now, 0.015)
+
+    const bands = bandsForChainActive(eq)
+    const signature = bands
+      .map((b) => (needsFixedCoefficients(b) ? `${b.id}:${b.type}:${b.freqHz}:${b.q}:${b.gainDb}` : `${b.id}:${b.type}`))
+      .join('|')
+
+    if (this.chain?.signature !== signature) {
+      this.replaceChain(bands, signature)
+    } else {
+      let i = 0
+      for (const band of bands) {
+        const node = this.chain.nodes[i++]
+        if (node instanceof BiquadFilterNode) applyBandToBiquad(node, band, now)
+      }
+    }
+
+    rampTo(this.bypassGain.gain, eq.eqBypass ? 1 : 0, now, CROSSFADE_SEC)
+    rampTo(this.chain!.output.gain, eq.eqBypass ? 0 : 1, now, CROSSFADE_SEC)
+  }
+
+  private replaceChain(bands: EqBand[], signature: string): void {
+    if (!this.ctx || !this.preampGain || !this.masterGain) return
+    const output = this.ctx.createGain()
+    output.gain.value = 0
+    output.connect(this.masterGain)
+
+    const nodes = bands
+      .map((band) => createFilterNode(this.ctx!, band))
+      .filter((n): n is AudioNode => n !== null)
+    for (let i = 0; i < nodes.length - 1; i++) nodes[i]!.connect(nodes[i + 1]!)
+    nodes[nodes.length - 1]?.connect(output)
+    const input = nodes[0] ?? output
+    this.preampGain.connect(input)
+
+    const old = this.chain
+    this.chain = { signature, input, output, nodes }
+    if (!old) return
+    rampTo(old.output.gain, 0, this.ctx.currentTime, CROSSFADE_SEC)
+    setTimeout(() => {
       try {
-        n.disconnect()
+        this.preampGain?.disconnect(old.input)
       } catch {
         /* already disconnected */
       }
-    }
-    this.eqNodes = []
-
-    try {
-      this.pinkMute.disconnect()
-    } catch {
-      /* noop */
-    }
-    try {
-      this.calMute.disconnect()
-    } catch {
-      /* noop */
-    }
-    try {
-      this.sweepMute.disconnect()
-    } catch {
-      /* noop */
-    }
-    try {
-      this.musicMute?.disconnect()
-    } catch {
-      /* noop */
-    }
-    this.preampGain.disconnect()
-    this.masterGain.disconnect()
-    this.masterGain.connect(this.ctx.destination)
-
-    if (eq.eqBypass) {
-      this.pinkMute.connect(this.masterGain)
-      this.calMute.connect(this.masterGain)
-      this.sweepMute.connect(this.masterGain)
-      this.musicMute?.connect(this.masterGain)
-      return
-    }
-
-    const sorted = bandsForChainActive(eq)
-    this.preampGain.gain.value = dbToLinear(eq.preampDb)
-
-    this.pinkMute.connect(this.preampGain)
-    this.calMute.connect(this.preampGain)
-    this.sweepMute.connect(this.preampGain)
-    this.musicMute?.connect(this.preampGain)
-
-    let previous: AudioNode = this.preampGain
-    for (const band of sorted) {
-      const node = this.ctx.createBiquadFilter()
-      applyBandToBiquad(node, band)
-      previous.connect(node)
-      previous = node
-      this.eqNodes.push(node)
-    }
-    previous.connect(this.masterGain)
-  }
-
-  applyBands(bands: EqBand[]): void {
-    const preampDb = preampDbFromCascadePeak({
-      version: 1,
-      meta: {},
-      preampDb: 0,
-      userMasterGainDb: 0,
-      tiltDb: 0,
-      eqBypass: false,
-      loudnessSignalMode: 'narrowband',
-      loudnessMatchQMode: 'standard',
-      loudnessMatchDb: defaultLoudnessMatchDb(),
-      sweepNotches: [],
-      bands,
-      disabledChainIds: [],
-    })
-    this.applyCanonicalEq({
-      version: 1,
-      meta: {},
-      preampDb,
-      userMasterGainDb: 0,
-      tiltDb: 0,
-      eqBypass: false,
-      loudnessSignalMode: 'narrowband',
-      loudnessMatchQMode: 'standard',
-      loudnessMatchDb: defaultLoudnessMatchDb(),
-      sweepNotches: [],
-      bands,
-      disabledChainIds: [],
-    })
+      for (const n of old.nodes) n.disconnect()
+      old.output.disconnect()
+    }, CROSSFADE_SEC * 1000 + 80)
   }
 
   /**
@@ -375,166 +349,76 @@ export class PreviewAudioEngine {
     this.rampPinkMute()
   }
 
-  /** Sample current sweep position for Mark start/end (Phase 5). */
-  getSweepMarkSample(): { elapsedSec: number; freqHz: number } | null {
-    if (!this.ctx || !this.sweepIsActive || this.sweepT0 === null) return null
-    const elapsed = this.ctx.currentTime - this.sweepT0
-    const T = this.sweepDurationActive
-    if (elapsed < 0 || elapsed > T) return null
-    return { elapsedSec: elapsed, freqHz: logSweepFreqAtElapsed(elapsed, T) }
-  }
-
-  getSweepDurationSec(): number {
-    return this.sweepDurationActive
-  }
-
-  /**
-   * Log sweep from optional normalized start position (0…1). Uses `durationSec` (e.g. 15/30/45).
-   */
-  startLogSweep(durationSec: number, startNormalizedT = 0): void {
-    if (!this.ctx || !this.sweepOsc || !this.sweepMute) return
-    this.stopLogSweep()
-    const T = durationSec > 0 ? durationSec : DEFAULT_SWEEP_DURATION_SEC
-    this.sweepDurationActive = T
-    const t0n = Math.max(0, Math.min(1, startNormalizedT))
-    const elapsed0 = t0n * T
-    const fStart = logSweepFreqAtElapsed(elapsed0, T)
-    const remaining = Math.max(0.08, T - elapsed0)
-    const t0 = this.ctx.currentTime
-    this.sweepT0 = t0 - elapsed0
-    this.sweepIsActive = true
-    this.sweepManualAudible = false
-
-    this.sweepOsc.frequency.cancelScheduledValues(t0)
-    this.sweepOsc.frequency.setValueAtTime(fStart, t0)
-    this.sweepOsc.frequency.exponentialRampToValueAtTime(SWEEP_F1_HZ, t0 + remaining)
-
-    this.sweepMute.gain.cancelScheduledValues(t0)
-    this.sweepMute.gain.setValueAtTime(0, t0)
-    this.sweepMute.gain.linearRampToValueAtTime(0.1, t0 + 0.03)
-    const fadeStart = t0 + remaining - 0.02
-    if (fadeStart > t0 + 0.04) {
-      this.sweepMute.gain.setValueAtTime(0.1, t0 + 0.04)
-      this.sweepMute.gain.setValueAtTime(0.1, fadeStart)
+  setToneLevelDb(db: number): void {
+    this.toneLevelDb = db
+    if (this.toneLevel && this.ctx) {
+      this.toneLevel.gain.setTargetAtTime(dbToLinear(db), this.ctx.currentTime, 0.015)
     }
-    this.sweepMute.gain.linearRampToValueAtTime(0, t0 + remaining)
-
-    this.rampPinkMute()
-
-    this.sweepEndTimer = setTimeout(() => {
-      this.sweepEndTimer = null
-      this.sweepIsActive = false
-      this.sweepT0 = null
-      this.rampPinkMute()
-    }, remaining * 1000 + 80)
   }
 
-  /** Jump auto-sweep to a new normalized position (0…1) without stopping. */
-  seekLogSweep(normalizedT: number): void {
-    if (!this.ctx || !this.sweepOsc || !this.sweepMute || !this.sweepIsActive) return
-    if (this.sweepEndTimer !== null) {
-      clearTimeout(this.sweepEndTimer)
-      this.sweepEndTimer = null
-    }
-    const T = this.sweepDurationActive
-    const t = Math.max(0, Math.min(1, normalizedT))
-    const elapsed0 = t * T
-    const fNow = logSweepFreqAtElapsed(elapsed0, T)
-    const remaining = Math.max(0.08, T - elapsed0)
+  /** Steady sine at `hz`, for exploring by hand. */
+  holdTone(hz: number): void {
+    if (!this.ctx || !this.toneOsc || !this.toneEnvelope) return
     const now = this.ctx.currentTime
-    this.sweepT0 = now - elapsed0
-    this.sweepOsc.frequency.cancelScheduledValues(now)
-    this.sweepOsc.frequency.setValueAtTime(fNow, now)
-    this.sweepOsc.frequency.exponentialRampToValueAtTime(SWEEP_F1_HZ, now + remaining)
-
-    this.sweepMute.gain.cancelScheduledValues(now)
-    this.sweepMute.gain.linearRampToValueAtTime(0.1, now + 0.02)
-    const fadeStart = now + remaining - 0.02
-    if (fadeStart > now + 0.04) {
-      this.sweepMute.gain.setValueAtTime(0.1, now + 0.04)
-      this.sweepMute.gain.setValueAtTime(0.1, fadeStart)
-    }
-    this.sweepMute.gain.linearRampToValueAtTime(0, now + remaining)
-
-    this.sweepEndTimer = setTimeout(() => {
-      this.sweepEndTimer = null
-      this.sweepIsActive = false
-      this.sweepT0 = null
-      this.rampPinkMute()
-    }, remaining * 1000 + 80)
-  }
-
-  /** Audible sine at `hz` in sweep range while not auto-sweeping (scrub / explore). */
-  setSweepManualHz(hz: number): void {
-    if (!this.ctx || !this.sweepOsc || !this.sweepMute) return
-    const f = Math.max(SWEEP_F0_HZ, Math.min(SWEEP_F1_HZ, hz))
-    const now = this.ctx.currentTime
-    this.sweepManualAudible = true
-    this.sweepOsc.frequency.cancelScheduledValues(now)
-    this.sweepOsc.frequency.setValueAtTime(f, now)
-    this.sweepMute.gain.cancelScheduledValues(now)
-    this.sweepMute.gain.linearRampToValueAtTime(0.1, now + 0.02)
+    const wasSilent = this.getToneStatus().mode === 'off'
+    this.toneOsc.frequency.cancelScheduledValues(now)
+    if (wasSilent) this.toneOsc.frequency.setValueAtTime(hz, now)
+    else this.toneOsc.frequency.setTargetAtTime(hz, now, 0.008)
+    rampTo(this.toneEnvelope.gain, 1, now, TONE_FADE_IN_SEC)
+    this.sweep = null
+    this.toneHz = hz
+    this.toneMode = 'hold'
     this.rampPinkMute()
   }
 
-  stopSweepManualPreview(): void {
-    if (!this.ctx || !this.sweepMute || !this.sweepOsc) return
-    if (!this.sweepManualAudible) return
+  /** Exponential sweep at constant speed. Fades out by itself at `toHz`. */
+  startSweep(fromHz: number, toHz: number, secPerOct: number): void {
+    if (!this.ctx || !this.toneOsc || !this.toneEnvelope) return
     const now = this.ctx.currentTime
-    this.sweepManualAudible = false
-    this.sweepMute.gain.cancelScheduledValues(now)
-    this.sweepMute.gain.setValueAtTime(this.sweepMute.gain.value, now)
-    this.sweepMute.gain.linearRampToValueAtTime(0, now + 0.02)
+    const duration = Math.max(0.2, sweepSeconds(fromHz, toHz, secPerOct))
+    const endT = now + duration
+
+    this.toneOsc.frequency.cancelScheduledValues(now)
+    this.toneOsc.frequency.setValueAtTime(fromHz, now)
+    this.toneOsc.frequency.exponentialRampToValueAtTime(toHz, endT)
+
+    const gain = this.toneEnvelope.gain
+    rampTo(gain, 1, now, TONE_FADE_IN_SEC)
+    gain.setValueAtTime(1, Math.max(now + TONE_FADE_IN_SEC, endT - TONE_FADE_OUT_SEC))
+    gain.linearRampToValueAtTime(0, Math.max(now + TONE_FADE_IN_SEC + TONE_FADE_OUT_SEC, endT))
+
+    this.sweep = { fromHz, toHz, secPerOct, t0: now, endT }
+    this.toneMode = 'sweep'
     this.rampPinkMute()
   }
 
-  stopLogSweep(): void {
-    if (this.sweepEndTimer !== null) {
-      clearTimeout(this.sweepEndTimer)
-      this.sweepEndTimer = null
-    }
-    if (!this.ctx || !this.sweepOsc || !this.sweepMute) return
+  stopTone(): void {
+    if (!this.ctx || !this.toneOsc || !this.toneEnvelope || this.toneMode === 'off') return
     const now = this.ctx.currentTime
-    this.sweepOsc.frequency.cancelScheduledValues(now)
-    const f = this.sweepOsc.frequency.value
-    const clamped = Math.max(SWEEP_F0_HZ, Math.min(SWEEP_F1_HZ, f))
-    this.sweepOsc.frequency.setValueAtTime(clamped, now)
-    this.sweepMute.gain.cancelScheduledValues(now)
-    this.sweepMute.gain.setValueAtTime(this.sweepMute.gain.value, now)
-    this.sweepMute.gain.linearRampToValueAtTime(0, now + 0.02)
-    this.sweepIsActive = false
-    this.sweepT0 = null
-    this.sweepManualAudible = false
+    const { hz } = this.getToneStatus()
+    this.toneOsc.frequency.cancelScheduledValues(now)
+    this.toneOsc.frequency.setValueAtTime(hz, now)
+    rampTo(this.toneEnvelope.gain, 0, now, TONE_FADE_OUT_SEC)
+    this.sweep = null
+    this.toneHz = hz
+    this.toneMode = 'off'
     this.rampPinkMute()
   }
 
-  /**
-   * Pause the running log sweep: mute sweep output, clear timers, keep oscillator at current frequency.
-   * Returns normalized position 0…1 for UI (slider), or null if no sweep was active.
-   */
-  pauseLogSweep(): number | null {
-    if (this.sweepEndTimer !== null) {
-      clearTimeout(this.sweepEndTimer)
-      this.sweepEndTimer = null
+  /** Current tone state from the audio clock; used for the cursor and for marking. */
+  getToneStatus(): ToneStatus {
+    if (this.ctx && this.sweep) {
+      const { fromHz, toHz, secPerOct, t0, endT } = this.sweep
+      if (this.ctx.currentTime >= endT) {
+        this.sweep = null
+        this.toneHz = toHz
+        this.toneMode = 'off'
+        this.rampPinkMute()
+      } else {
+        this.toneHz = freqAfter(fromHz, this.ctx.currentTime - t0, secPerOct)
+      }
     }
-    if (!this.ctx || !this.sweepOsc || !this.sweepMute) return null
-    if (!this.sweepIsActive || this.sweepT0 === null) return null
-    const now = this.ctx.currentTime
-    const T = this.sweepDurationActive
-    const elapsed = now - this.sweepT0
-    const normT = Math.max(0, Math.min(1, T > 0 ? elapsed / T : 0))
-    this.sweepOsc.frequency.cancelScheduledValues(now)
-    const f = this.sweepOsc.frequency.value
-    const clamped = Math.max(SWEEP_F0_HZ, Math.min(SWEEP_F1_HZ, f))
-    this.sweepOsc.frequency.setValueAtTime(clamped, now)
-    this.sweepMute.gain.cancelScheduledValues(now)
-    this.sweepMute.gain.setValueAtTime(this.sweepMute.gain.value, now)
-    this.sweepMute.gain.linearRampToValueAtTime(0, now + 0.02)
-    this.sweepIsActive = false
-    this.sweepT0 = null
-    this.sweepManualAudible = false
-    this.rampPinkMute()
-    return normT
+    return { mode: this.toneMode, hz: this.toneHz }
   }
 
   /** Replace looping music with decoded buffer (stereo mixed to graph input). */
@@ -577,15 +461,10 @@ export class PreviewAudioEngine {
     }
   }
 
-  isSweepActive(): boolean {
-    return this.sweepIsActive
-  }
-
   private rampPinkMute(): void {
     if (!this.pinkMute || !this.ctx) return
     const now = this.ctx.currentTime
-    const sweepBlocksPink = this.sweepIsActive || this.sweepManualAudible
-    const effective = this.pinkAudible && !this.pinkSuppressedForCal && !sweepBlocksPink
+    const effective = this.pinkAudible && !this.pinkSuppressedForCal && this.toneMode === 'off'
     const target = effective ? 1 : 0
     this.pinkMute.gain.cancelScheduledValues(now)
     this.pinkMute.gain.setValueAtTime(this.pinkMute.gain.value, now)
@@ -593,10 +472,6 @@ export class PreviewAudioEngine {
   }
 
   dispose(): void {
-    if (this.sweepEndTimer !== null) {
-      clearTimeout(this.sweepEndTimer)
-      this.sweepEndTimer = null
-    }
     try {
       this.pinkSource?.stop()
     } catch {
@@ -607,22 +482,22 @@ export class PreviewAudioEngine {
     } catch {
       /* noop */
     }
-    this.pinkSource = null
-    this.whiteSource = null
-    this.osc = null
-    this.sweepOsc = null
-    for (const n of this.eqNodes) {
-      try {
-        n.disconnect()
-      } catch {
-        /* noop */
-      }
+    try {
+      this.musicSource?.stop()
+    } catch {
+      /* noop */
     }
-    this.eqNodes = []
     this.ctx?.close()
     this.ctx = null
+    this.pinkSource = null
+    this.whiteSource = null
+    this.musicSource = null
+    this.osc = null
+    this.toneOsc = null
+    this.chain = null
     this.masterGain = null
     this.preampGain = null
+    this.bypassGain = null
     this.pinkMute = null
     this.bpFilter = null
     this.whiteTrim = null
@@ -631,17 +506,11 @@ export class PreviewAudioEngine {
     this.toneGate = null
     this.lmMerge = null
     this.calMute = null
-    this.sweepMute = null
+    this.toneEnvelope = null
+    this.toneLevel = null
     this.musicMute = null
-    try {
-      this.musicSource?.stop()
-    } catch {
-      /* noop */
-    }
-    this.musicSource = null
-    this.sweepT0 = null
-    this.sweepIsActive = false
-    this.sweepManualAudible = false
+    this.sweep = null
+    this.toneMode = 'off'
     this.pinkAudible = false
     this.pinkSuppressedForCal = false
   }

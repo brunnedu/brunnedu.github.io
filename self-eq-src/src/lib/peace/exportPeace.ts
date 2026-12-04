@@ -1,6 +1,5 @@
 /**
  * Equalizer APO / Peace-style text export from the canonical profile.
- * `sw-*` notches export as PK with negative gain (matches browser preview), not NO.
  */
 
 import { bandsForChainActive, type CanonicalEq, type EqBand } from '../eq/canonicalEq'
@@ -25,10 +24,6 @@ type PeaceKind = 'LSC' | 'HSC' | 'PK' | 'NO'
 
 function bandToPeaceLine(band: EqBand): { kind: PeaceKind; fc: string; gainDb: number; q: number } | null {
   const q = Math.max(band.q, 0.01)
-
-  if (band.type === 'notch' && band.id.startsWith('sw-')) {
-    return { kind: 'PK', fc: fcForPeace(band.freqHz), gainDb: band.gainDb, q }
-  }
 
   switch (band.type) {
     case 'lowshelf':

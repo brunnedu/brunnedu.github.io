@@ -12,7 +12,12 @@ import {
   type LoudnessSignalMode,
 } from './loudness'
 
-export const CANONICAL_VERSION = 1 as const
+export const CANONICAL_VERSION = 2 as const
+
+/** By-ear treble corrections: peaking bands, boost or cut, ids prefixed `sw-`. */
+export const MAX_CORRECTIONS = 12
+export const CORRECTION_MAX_BOOST_DB = 6
+export const CORRECTION_MAX_CUT_DB = 24
 
 export type { LoudnessMatchGains, LoudnessMatchQMode, LoudnessSignalMode }
 export { defaultLoudnessMatchDb, LOUDNESS_TEST_FREQS } from './loudness'
@@ -40,8 +45,8 @@ export type EqMeta = {
 /** Pivot frequency for Phase 1 spectral tilt (paired shelves). */
 export const TILT_PIVOT_HZ = 1000
 
-/** Shelf Q for tilt bands (gentle slope, low-Q tilt). */
-export const TILT_SHELF_Q = 0.5
+/** Shelf Q for tilt bands. 1/√2 is exactly what the browser's native shelf filters do. */
+export const TILT_SHELF_Q = Math.SQRT1_2
 
 export type CanonicalEq = {
   version: typeof CANONICAL_VERSION
@@ -61,10 +66,8 @@ export type CanonicalEq = {
   loudnessMatchQMode: LoudnessMatchQMode
   /** Peaking gains (dB) at 2k / 3k / 4k / 6k merged into the DSP chain (cuts only, ≤ 0). */
   loudnessMatchDb: LoudnessMatchGains
-  /**
-   * Up to 3 treble notches from Phase 5 sweep marks (`type: 'notch'`, typically negative `gainDb` via peaking workaround in export TBD).
-   */
-  sweepNotches: EqBand[]
+  /** Treble corrections marked by ear (`type: 'peaking'`, ids `sw-*`). */
+  corrections: EqBand[]
   bands: EqBand[]
   /**
    * Band ids from `allBandsForChain` (including `__tilt_*`, `__lm_*`, `sw-*`) skipped in preview, plot, and Peace export.
@@ -119,7 +122,7 @@ export function loudnessPeakingBands(
 export function allBandsForChain(eq: CanonicalEq): EqBand[] {
   const tilt = expandTiltBands(eq.tiltDb)
   const lm = loudnessPeakingBands(eq)
-  const rest = sortBandsForChain([...eq.bands, ...lm, ...eq.sweepNotches])
+  const rest = sortBandsForChain([...eq.bands, ...lm, ...eq.corrections])
   return [...tilt, ...rest]
 }
 
@@ -174,7 +177,7 @@ export function defaultCanonicalEq(): CanonicalEq {
     loudnessSignalMode: 'narrowband',
     loudnessMatchQMode: 'standard',
     loudnessMatchDb: defaultLoudnessMatchDb(),
-    sweepNotches: [],
+    corrections: [],
     bands: [
       {
         id: newBandId(),
@@ -207,6 +210,8 @@ type CanonicalJson = {
   loudnessSignalMode?: string
   loudnessMatchQMode?: string
   loudnessMatchDb?: Record<string, number>
+  corrections?: EqBandJson[]
+  /** Version 1 only: up to 3 cut-only notches. */
   sweepNotches?: EqBandJson[]
   bands?: EqBandJson[]
   disabledChainIds?: unknown[]
@@ -232,7 +237,7 @@ export function parseCanonicalEqJson(text: string): CanonicalEq {
   } catch {
     throw new CanonicalEqParseError('Invalid JSON')
   }
-  if (raw.version !== 1) {
+  if (raw.version !== 1 && raw.version !== CANONICAL_VERSION) {
     throw new CanonicalEqParseError(`Unsupported version: ${raw.version ?? 'missing'}`)
   }
 
@@ -261,25 +266,32 @@ export function parseCanonicalEqJson(text: string): CanonicalEq {
     }
   }
 
-  const sweepNotches: EqBand[] = []
-  if (raw.sweepNotches !== undefined) {
-    if (!Array.isArray(raw.sweepNotches)) throw new CanonicalEqParseError('Invalid sweepNotches')
-    if (raw.sweepNotches.length > 3) throw new CanonicalEqParseError('At most 3 sweep notches allowed')
-    for (let i = 0; i < raw.sweepNotches.length; i++) {
-      const b = raw.sweepNotches[i]
-      if (!b || typeof b !== 'object') throw new CanonicalEqParseError(`Invalid sweep notch at ${i}`)
-      if (String(b.type) !== 'notch') throw new CanonicalEqParseError(`Sweep notch ${i} must be type "notch"`)
+  /** Version 1 notches were previewed and exported as peaking cuts, so they load unchanged in sound. */
+  const rawCorrections: unknown = raw.version === 1 ? raw.sweepNotches : raw.corrections
+  const corrections: EqBand[] = []
+  const renamedIds = new Map<string, string>()
+  if (rawCorrections !== undefined) {
+    if (!Array.isArray(rawCorrections)) throw new CanonicalEqParseError('Invalid corrections')
+    if (rawCorrections.length > MAX_CORRECTIONS) {
+      throw new CanonicalEqParseError(`At most ${MAX_CORRECTIONS} corrections allowed`)
+    }
+    for (let i = 0; i < rawCorrections.length; i++) {
+      const b = rawCorrections[i] as EqBandJson
+      if (!b || typeof b !== 'object') throw new CanonicalEqParseError(`Invalid correction at ${i}`)
       const freqHz = Number(b.freqHz)
       const gainDb = Number(b.gainDb)
       const q = Number(b.q)
       if (![freqHz, gainDb, q].every(Number.isFinite)) {
-        throw new CanonicalEqParseError(`Invalid sweep notch numerics at ${i}`)
+        throw new CanonicalEqParseError(`Invalid correction numerics at ${i}`)
       }
-      sweepNotches.push({
-        id: typeof b.id === 'string' && b.id.length > 0 ? b.id : newBandId(),
-        type: 'notch',
+      const given = typeof b.id === 'string' ? b.id : ''
+      const id = given.startsWith('sw-') ? given : `sw-${given || newBandId()}`
+      if (given && given !== id) renamedIds.set(given, id)
+      corrections.push({
+        id,
+        type: 'peaking',
         freqHz: clamp(freqHz, 1, 24000),
-        gainDb: clamp(gainDb, -48, 0),
+        gainDb: clamp(gainDb, -CORRECTION_MAX_CUT_DB, CORRECTION_MAX_BOOST_DB),
         q: clamp(q, 0.0001, 100),
       })
     }
@@ -291,6 +303,7 @@ export function parseCanonicalEqJson(text: string): CanonicalEq {
     disabledChainIds = raw.disabledChainIds
       .filter((x): x is string => typeof x === 'string' && x.length > 0)
       .slice(0, 128)
+      .map((id) => renamedIds.get(id) ?? id)
   }
 
   if (!Array.isArray(raw.bands)) throw new CanonicalEqParseError('Missing bands array')
@@ -318,7 +331,7 @@ export function parseCanonicalEqJson(text: string): CanonicalEq {
   }
 
   const eq: CanonicalEq = {
-    version: 1,
+    version: CANONICAL_VERSION,
     meta: raw.meta && typeof raw.meta === 'object' ? { ...raw.meta } : {},
     preampDb: 0,
     userMasterGainDb: clamp(userMasterGainDb, -60, 24),
@@ -327,7 +340,7 @@ export function parseCanonicalEqJson(text: string): CanonicalEq {
     loudnessSignalMode,
     loudnessMatchQMode,
     loudnessMatchDb,
-    sweepNotches,
+    corrections,
     bands,
     disabledChainIds,
   }
@@ -346,7 +359,7 @@ export function serializeCanonicalEq(eq: CanonicalEq, pretty = true): string {
     loudnessSignalMode: normalized.loudnessSignalMode,
     loudnessMatchQMode: normalized.loudnessMatchQMode,
     loudnessMatchDb: { ...normalized.loudnessMatchDb },
-    sweepNotches: normalized.sweepNotches.map(({ id, type, freqHz, gainDb, q }) => ({
+    corrections: normalized.corrections.map(({ id, type, freqHz, gainDb, q }) => ({
       id,
       type,
       freqHz,

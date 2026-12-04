@@ -1,33 +1,35 @@
 import type { EqBand } from './canonicalEq'
+import { bandToCoeffs } from './biquadMagnitude'
 
 /**
- * Maps canonical band → Web Audio `BiquadFilterNode` (types that exist in the spec).
+ * The browser's shelf filters ignore Q and behave as Q = 1/√2. Shelves with any other Q need
+ * an `IIRFilterNode`, whose coefficients are fixed once created.
  */
-export function applyBandToBiquad(node: BiquadFilterNode, band: EqBand): void {
-  /** Sweep-derived “notches” use peaking cuts in preview so `gainDb` depth is audible (Peace exports as PK). */
-  if (band.type === 'notch' && band.id.startsWith('sw-')) {
-    node.type = 'peaking'
-    node.frequency.value = band.freqHz
-    node.Q.value = band.q
-    node.gain.value = band.gainDb
-    return
-  }
+export function needsFixedCoefficients(band: EqBand): boolean {
+  const shelf = band.type === 'lowshelf' || band.type === 'highshelf'
+  return shelf && Math.abs(band.q - Math.SQRT1_2) > 0.01
+}
 
-  switch (band.type) {
-    case 'lowshelf':
-      node.type = 'lowshelf'
-      break
-    case 'highshelf':
-      node.type = 'highshelf'
-      break
-    case 'peaking':
-      node.type = 'peaking'
-      break
-    case 'notch':
-      node.type = 'notch'
-      break
+/** Set (or glide to) the band's values on a native filter node. */
+export function applyBandToBiquad(node: BiquadFilterNode, band: EqBand, glideAt?: number): void {
+  node.type = band.type
+  const values: [AudioParam, number][] = [
+    [node.frequency, band.freqHz],
+    [node.Q, band.q],
+    [node.gain, band.type === 'notch' ? 0 : band.gainDb],
+  ]
+  for (const [param, value] of values) {
+    if (glideAt === undefined) param.value = value
+    else param.setTargetAtTime(value, glideAt, 0.015)
   }
-  node.frequency.value = band.freqHz
-  node.Q.value = band.q
-  node.gain.value = band.type === 'notch' ? 0 : band.gainDb
+}
+
+export function createFilterNode(ctx: BaseAudioContext, band: EqBand): AudioNode | null {
+  if (needsFixedCoefficients(band)) {
+    const c = bandToCoeffs(band, ctx.sampleRate)
+    return c ? ctx.createIIRFilter([c.b0, c.b1, c.b2], [1, c.a1, c.a2]) : null
+  }
+  const node = ctx.createBiquadFilter()
+  applyBandToBiquad(node, band)
+  return node
 }

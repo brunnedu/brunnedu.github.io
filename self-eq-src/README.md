@@ -23,6 +23,10 @@ npm run build
 
 Then commit changes under `self-eq/` (static `index.html`, `assets/`, etc.) from the repository root.
 
+## Profile format
+
+`version: 2` stores the by-ear treble filters in `corrections`. Version 1 files (`sweepNotches`) still import.
+
 ## Check
 
 ```bash
