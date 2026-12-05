@@ -1,4 +1,5 @@
 import {
+  DEFAULT_LOOP_OCT,
   DEFAULT_SEC_PER_OCT,
   DEFAULT_TONE_LEVEL_DB,
   SWEEP_DEFAULT_END_HZ,
@@ -12,8 +13,10 @@ export type SweepSettings = {
   secPerOct: number
   levelDb: number
   posHz: number
-  /** Pause and open the amount finder after each mark. */
-  findAmountAfterMark: boolean
+  /** Pause and open the guided steps after each mark. */
+  guideAfterMark: boolean
+  /** Reach of the loop around a spot, in octaves to each side. */
+  loopOct: number
 }
 
 export function defaultSweepSettings(): SweepSettings {
@@ -23,6 +26,7 @@ export function defaultSweepSettings(): SweepSettings {
     secPerOct: DEFAULT_SEC_PER_OCT,
     levelDb: DEFAULT_TONE_LEVEL_DB,
     posHz: SWEEP_DEFAULT_START_HZ,
-    findAmountAfterMark: true,
+    guideAfterMark: true,
+    loopOct: DEFAULT_LOOP_OCT,
   }
 }

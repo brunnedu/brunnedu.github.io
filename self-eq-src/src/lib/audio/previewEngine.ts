@@ -61,10 +61,10 @@ import {
   thirdOctaveBandpassQ,
   type LoudnessCalUi,
 } from '../eq/loudness'
-import { DEFAULT_TONE_LEVEL_DB, freqAfter, sweepSeconds } from '../eq/sweep'
+import { DEFAULT_TONE_LEVEL_DB, freqAfter, pingPongHz, sweepSeconds } from '../eq/sweep'
 import { applyBandToBiquad, createFilterNode, needsFixedCoefficients } from '../eq/applyBandToBiquad'
 
-export type ToneStatus = { mode: 'off' | 'hold' | 'sweep'; hz: number }
+export type ToneStatus = { mode: 'off' | 'hold' | 'sweep' | 'loop'; hz: number }
 
 /** One built filter cascade with its own output gain, so a replacement can be crossfaded in. */
 type EqChain = { signature: string; input: AudioNode; output: GainNode; nodes: AudioNode[] }
@@ -72,6 +72,8 @@ type EqChain = { signature: string; input: AudioNode; output: GainNode; nodes: A
 const CROSSFADE_SEC = 0.02
 const TONE_FADE_IN_SEC = 0.08
 const TONE_FADE_OUT_SEC = 0.03
+/** Passes scheduled ahead for a loop; several minutes, far longer than anyone listens. */
+const LOOP_PASSES = 200
 
 function rampTo(param: AudioParam, value: number, now: number, durationSec: number): void {
   const from = param.value
@@ -105,12 +107,13 @@ export class PreviewAudioEngine {
   private toneOsc: OscillatorNode | null = null
   /** On/off envelope of the sweep tone. */
   private toneEnvelope: GainNode | null = null
-  /** Per-tone level offset used by the amount finder; 0 dB otherwise. */
+  /** Per-tone level offset used when matching the amount; 0 dB otherwise. */
   private toneOffset: GainNode | null = null
   /** User-set level of the sweep tone. */
   private toneLevel: GainNode | null = null
   private toneLevelDb = DEFAULT_TONE_LEVEL_DB
   private toneMode: ToneStatus['mode'] = 'off'
+  private loop: { loHz: number; hiHz: number; passSec: number; t0: number } | null = null
   private toneHz = 1000
   private sweep: { fromHz: number; t0: number; endT: number; secPerOct: number; toHz: number } | null = null
 
@@ -371,6 +374,7 @@ export class PreviewAudioEngine {
     else this.toneOsc.frequency.setTargetAtTime(hz, now, 0.008)
     rampTo(this.toneEnvelope.gain, 1, now, TONE_FADE_IN_SEC)
     this.sweep = null
+    this.loop = null
     this.toneHz = hz
     this.toneMode = 'hold'
     this.rampPinkMute()
@@ -393,9 +397,38 @@ export class PreviewAudioEngine {
     gain.setValueAtTime(1, Math.max(now + TONE_FADE_IN_SEC, endT - TONE_FADE_OUT_SEC))
     gain.linearRampToValueAtTime(0, Math.max(now + TONE_FADE_IN_SEC + TONE_FADE_OUT_SEC, endT))
 
+    this.loop = null
     this.sweep = { fromHz, toHz, secPerOct, t0: now, endT }
     this.toneMode = 'sweep'
     this.rampPinkMute()
+  }
+
+  /** Continuous up-and-down sweep between two frequencies until stopped. */
+  startLoop(loHz: number, hiHz: number, secPerOct: number): void {
+    if (!this.ctx || !this.toneOsc || !this.toneEnvelope) return
+    const now = this.ctx.currentTime
+    const passSec = Math.max(0.2, sweepSeconds(loHz, hiHz, secPerOct))
+    this.setToneOffsetDb(0)
+
+    const frequency = this.toneOsc.frequency
+    frequency.cancelScheduledValues(now)
+    frequency.setValueAtTime(loHz, now)
+    for (let i = 1; i <= LOOP_PASSES; i++) {
+      frequency.exponentialRampToValueAtTime(i % 2 === 1 ? hiHz : loHz, now + i * passSec)
+    }
+    rampTo(this.toneEnvelope.gain, 1, now, TONE_FADE_IN_SEC)
+
+    this.sweep = null
+    this.loop = { loHz, hiHz, passSec, t0: now }
+    this.toneMode = 'loop'
+    this.rampPinkMute()
+  }
+
+  /** Where the loop was `secondsAgo`, or null when no loop is running. */
+  getLoopHz(secondsAgo = 0): number | null {
+    if (!this.ctx || !this.loop) return null
+    const { loHz, hiHz, passSec, t0 } = this.loop
+    return pingPongHz(loHz, hiHz, passSec, this.ctx.currentTime - t0 - secondsAgo)
   }
 
   /** Level offset of the current tone, on top of the user-set tone level. */
@@ -427,6 +460,7 @@ export class PreviewAudioEngine {
     gain.linearRampToValueAtTime(0, start + durationSec)
 
     this.sweep = null
+    this.loop = null
     this.toneHz = hz
     this.toneMode = 'hold'
     this.rampPinkMute()
@@ -440,6 +474,7 @@ export class PreviewAudioEngine {
     this.toneOsc.frequency.setValueAtTime(hz, now)
     rampTo(this.toneEnvelope.gain, 0, now, TONE_FADE_OUT_SEC)
     this.sweep = null
+    this.loop = null
     this.toneHz = hz
     this.toneMode = 'off'
     this.rampPinkMute()
@@ -447,6 +482,8 @@ export class PreviewAudioEngine {
 
   /** Current tone state from the audio clock; used for the cursor and for marking. */
   getToneStatus(): ToneStatus {
+    const loopHz = this.getLoopHz()
+    if (loopHz !== null) this.toneHz = loopHz
     if (this.ctx && this.sweep) {
       const { fromHz, toHz, secPerOct, t0, endT } = this.sweep
       if (this.ctx.currentTime >= endT) {
@@ -551,6 +588,7 @@ export class PreviewAudioEngine {
     this.toneLevel = null
     this.musicMute = null
     this.sweep = null
+    this.loop = null
     this.toneMode = 'off'
     this.pinkAudible = false
     this.pinkSuppressedForCal = false

@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import type { PreviewAudioEngine, ToneStatus } from '../audio/previewEngine'
   import { sideDistanceOct } from '../eq/amount'
-  import AmountFinder from './AmountFinder.svelte'
+  import CorrectionGuide from './CorrectionGuide.svelte'
   import {
     CORRECTION_MAX_BOOST_DB,
     MAX_CORRECTIONS,
@@ -11,10 +11,8 @@
     type EqBand,
   } from '../eq/canonicalEq'
   import {
-    correctionFromPress,
+    correctionFromTap,
     freqAtPosition,
-    MARK_MAX_Q,
-    MARK_MIN_Q,
     positionOfFreq,
     SWEEP_HEADROOM_DB,
     SWEEP_MAX_HZ,
@@ -24,7 +22,8 @@
     TONE_MAX_LEVEL_DB,
     TONE_MIN_LEVEL_DB,
     type CorrectionKind,
-    type PressPoint,
+    WIDTH_MAX_Q,
+    WIDTH_MIN_Q,
   } from '../eq/sweep'
   import type { SweepSettings } from './settings'
 
@@ -35,10 +34,9 @@
     settings = $bindable(),
     ensureAudio,
     onToneStart,
-    onMuteInPreview,
+    onPreviewBand,
     reducedMotion = false,
     cursorHz = $bindable(null),
-    markStartHz = $bindable(null),
   }: {
     engine: PreviewAudioEngine
     eq: CanonicalEq
@@ -47,18 +45,16 @@
     ensureAudio: () => Promise<boolean>
     /** Lets the app silence other test signals first. */
     onToneStart: () => void
-    /** Hear the chain without one band (or restore it with null). */
-    onMuteInPreview: (bandId: string | null) => void
+    /** Hear one band at another gain without changing the profile; null restores it. */
+    onPreviewBand: (preview: { id: string; gainDb: number } | null) => void
     reducedMotion?: boolean
     cursorHz?: number | null
-    markStartHz?: number | null
   } = $props()
 
   let mode = $state<ToneStatus['mode']>('off')
-  /** The correction open in the amount finder, and whether to sweep on afterwards. */
-  let tuning = $state<{ id: string; resume: boolean } | null>(null)
+  /** The correction open in the guided steps, and whether to sweep on afterwards. */
+  let tuning = $state<{ id: string; resume: boolean; isNew: boolean } | null>(null)
   let message = $state<string | null>(null)
-  let mark = $state<{ kind: CorrectionKind; press: PressPoint; atMs: number } | null>(null)
 
   const tuningBand = $derived(eq.corrections.find((b) => b.id === tuning?.id) ?? null)
   const corrections = $derived([...eq.corrections].sort((a, b) => a.freqHz - b.freqHz))
@@ -111,8 +107,6 @@
   }
 
   function pause() {
-    mark = null
-    markStartHz = null
     readStatus()
     engine.stopTone()
     mode = 'off'
@@ -132,7 +126,7 @@
   /** Move the tone by hand (slider, graph drag or arrow keys). */
   export async function scrubTo(hz: number) {
     const target = clamp(hz, settings.startHz, settings.endHz)
-    // Moving by hand leaves the amount finder, keeping its changes.
+    // Moving by hand leaves the guided steps, keeping their changes.
     if (tuning) {
       tuning = null
       await tick()
@@ -145,21 +139,23 @@
     readStatus()
   }
 
-  function openFinder(id: string, resume: boolean) {
+  function openGuide(id: string, resume: boolean, isNew: boolean) {
     pause()
     if (eq.disabledChainIds.includes(id)) setEnabled(id, true)
-    tuning = { id, resume }
+    message = null
+    tuning = { id, resume, isNew }
   }
 
-  async function closeFinder(band: EqBand) {
+  /** Close the guided steps and, if the sweep was running, pick it up just below the spot. */
+  async function closeGuide(band: EqBand, removeIt: boolean) {
     const resume = tuning?.resume
     tuning = null
-    // Let the finder stop its own sound before the sweep starts again.
+    // Let the guide stop its own sound before anything else plays.
     await tick()
     mode = 'off'
     cursorHz = null
+    if (removeIt) remove(band.id)
     if (!resume) return
-    // Pick up just below the corrected spot, which also lets you hear the result in context.
     settings.posHz = clamp(
       band.freqHz * Math.pow(2, -sideDistanceOct(band.q)),
       settings.startHz,
@@ -168,22 +164,7 @@
     await play()
   }
 
-  async function removeTuned(id: string) {
-    const resume = tuning?.resume
-    tuning = null
-    await tick()
-    mode = 'off'
-    cursorHz = null
-    remove(id)
-    if (resume) await play()
-  }
-
-  function pressPoint(status: ToneStatus): PressPoint {
-    return { hz: status.hz, moving: status.mode === 'sweep' }
-  }
-
-  function startMark(kind: CorrectionKind) {
-    if (mark) return
+  function markSpot(kind: CorrectionKind) {
     if (tuningBand) return
     const status = engine.getToneStatus()
     if (status.mode === 'off') {
@@ -194,39 +175,18 @@
       message = `Maximum ${MAX_CORRECTIONS} corrections. Remove one to add another.`
       return
     }
-    message = null
-    mark = { kind, press: pressPoint(status), atMs: performance.now() }
-    markStartHz = status.hz
-  }
-
-  function finishMark(kind: CorrectionKind) {
-    if (!mark || mark.kind !== kind) return
-    const status = engine.getToneStatus()
-    const result = correctionFromPress(
-      kind,
-      mark.press,
-      // A sweep that ran out while the button was held still ends at a moving position.
-      { hz: status.hz, moving: status.mode !== 'hold' && mark.press.moving },
-      (performance.now() - mark.atMs) / 1000,
-      settings.secPerOct,
-    )
-    const wasMoving = mark.press.moving
-    mark = null
-    markStartHz = null
-    const band: EqBand = { id: `sw-${newBandId()}`, type: 'peaking', ...result }
-    const resume = status.mode === 'sweep' || wasMoving
+    const moving = status.mode === 'sweep'
+    const band: EqBand = {
+      id: `sw-${newBandId()}`,
+      type: 'peaking',
+      ...correctionFromTap(kind, status.hz, moving, settings.secPerOct),
+    }
     setEq({ ...eq, corrections: [...eq.corrections, band] })
-    if (settings.findAmountAfterMark) {
-      message = null
-      openFinder(band.id, resume)
+    if (settings.guideAfterMark) {
+      openGuide(band.id, moving, true)
       return
     }
-    message = `${kind === 'peak' ? 'Cut' : 'Boost'} added at ${formatHz(band.freqHz)}. Adjust it below if needed.`
-  }
-
-  function cancelMark() {
-    mark = null
-    markStartHz = null
+    message = `${kind === 'peak' ? 'Cut' : 'Boost'} added at ${formatHz(band.freqHz)}. Edit it below if needed.`
   }
 
   function update(id: string, patch: Partial<EqBand>) {
@@ -277,7 +237,7 @@
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    // The amount finder has its own keys while it is open.
+    // The guided steps have their own keys while open.
     if (tuningBand) return
     if (e.ctrlKey || e.metaKey || e.altKey) return
     const el = e.target as HTMLElement
@@ -288,9 +248,7 @@
     const kind = markKindForKey(e)
     if (kind) {
       e.preventDefault()
-      if (!e.repeat) startMark(kind)
-    } else if (e.key === 'Escape') {
-      cancelMark()
+      if (!e.repeat) markSpot(kind)
     } else if (e.key === ' ' && input?.type !== 'checkbox' && el.tagName !== 'BUTTON') {
       e.preventDefault()
       if (!e.repeat) togglePlay()
@@ -301,24 +259,16 @@
     }
   }
 
-  function onKeyUp(e: KeyboardEvent) {
-    const kind = markKindForKey(e)
-    if (kind) finishMark(kind)
-  }
-
   function onPointerDown(kind: CorrectionKind, e: PointerEvent) {
     if (e.button !== 0) return
-    // Keep focus off the button, so that Space still plays / pauses afterwards.
+    // Mark on press for timing, and keep focus off the button so Space still plays / pauses.
     e.preventDefault()
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-    startMark(kind)
+    markSpot(kind)
   }
 
-  /** Enter / Space on a focused mark button (no pointer, `detail` 0) acts as a tap. */
+  /** Enter / Space on a focused mark button arrives as a click without a pointer (`detail` 0). */
   function onMarkClick(kind: CorrectionKind, e: MouseEvent) {
-    if (e.detail !== 0) return
-    startMark(kind)
-    finishMark(kind)
+    if (e.detail === 0) markSpot(kind)
   }
 
   onMount(() => {
@@ -332,18 +282,17 @@
   onDestroy(() => {
     engine.stopTone()
     cursorHz = null
-    markStartHz = null
   })
 </script>
 
-<svelte:window onkeydown={onKeyDown} onkeyup={onKeyUp} onblur={cancelMark} />
+<svelte:window onkeydown={onKeyDown} />
 
 <section class="panel" aria-labelledby="sweep-heading">
   <h2 id="sweep-heading">Treble by Ear</h2>
   <p class="hint">
     Start quiet. Listen for tones that jump out (<strong>peak</strong>) or nearly vanish
-    (<strong>dip</strong>). Fix only the big ones, not every small ripple. <strong>Hold</strong> the button
-    from where it starts to where it ends, or <strong>tap</strong> it at the worst spot.
+    (<strong>dip</strong>). Fix only the big ones, not every small ripple. <strong>Tap</strong> the button when
+    you hear one; centre, width and amount are set next.
   </p>
 
   <div class="control">
@@ -356,6 +305,7 @@
       step="1"
       value={settings.levelDb}
       oninput={onLevelInput}
+      onpointerup={(e) => e.currentTarget.blur()}
     />
     <span class="value">{settings.levelDb} dB</span>
   </div>
@@ -392,21 +342,24 @@
       value={position}
       oninput={(e) =>
         void scrubTo(freqAtPosition(Number(e.currentTarget.value), settings.startHz, settings.endHz))}
+      onpointerup={(e) => e.currentTarget.blur()}
     />
     <span class="value">{formatHz(settings.posHz)}</span>
   </div>
 
   {#if tuningBand}
     {#key tuningBand.id}
-      <AmountFinder
+      <CorrectionGuide
         {engine}
         {eq}
         band={tuningBand}
+        isNew={tuning?.isNew ?? false}
+        bind:settings
         {prepare}
         onChange={(patch) => update(tuningBand.id, patch)}
-        onDone={() => void closeFinder(tuningBand)}
-        onRemove={() => void removeTuned(tuningBand.id)}
-        onMuteInPreview={(muted) => onMuteInPreview(muted ? tuningBand.id : null)}
+        onAccept={() => void closeGuide(tuningBand, false)}
+        onRemove={() => void closeGuide(tuningBand, true)}
+        onPreviewGain={(gainDb) => onPreviewBand(gainDb === null ? null : { id: tuningBand.id, gainDb })}
         onCursor={(hz) => (cursorHz = hz)}
       />
     {/key}
@@ -426,10 +379,7 @@
       <button
         type="button"
         class="mark-button"
-        class:mark-active={mark?.kind === kind}
         onpointerdown={(e) => onPointerDown(kind, e)}
-        onpointerup={() => finishMark(kind)}
-        onpointercancel={cancelMark}
         onclick={(e) => onMarkClick(kind, e)}
         oncontextmenu={(e) => e.preventDefault()}
       >
@@ -438,10 +388,10 @@
       </button>
     {/each}
   </div>
-  <p class="meta">Space plays or pauses · ← → move the tone (Shift for bigger steps) · Esc cancels a mark</p>
+  <p class="meta">Space plays or pauses · ← → move the tone (Shift for bigger steps)</p>
   <label class="check">
-    <input type="checkbox" bind:checked={settings.findAmountAfterMark} />
-    Pause after each mark to find the right amount
+    <input type="checkbox" bind:checked={settings.guideAfterMark} />
+    Guide me through centre, width and amount after each mark
   </label>
   {/if}
 
@@ -469,7 +419,7 @@
               <input type="checkbox" checked={on} onchange={(e) => setEnabled(band.id, e.currentTarget.checked)} />
               <strong>{band.gainDb > 0 ? 'Dip' : 'Peak'} · {formatHz(band.freqHz)}</strong>
             </label>
-            <button type="button" class="small" onclick={() => openFinder(band.id, false)}>Find amount</button>
+            <button type="button" class="small" onclick={() => openGuide(band.id, false, false)}>Edit</button>
             <button type="button" class="small danger" onclick={() => remove(band.id)}>Remove</button>
           </div>
           <label class="slider">
@@ -488,8 +438,8 @@
             <span>Q</span>
             <input
               type="range"
-              min={Math.min(MARK_MIN_Q, band.q)}
-              max={Math.max(MARK_MAX_Q, band.q)}
+              min={Math.min(WIDTH_MIN_Q, band.q)}
+              max={Math.max(WIDTH_MAX_Q, band.q)}
               step="0.1"
               value={band.q}
               oninput={(e) => update(band.id, { q: Number(e.currentTarget.value) })}
@@ -665,12 +615,6 @@
   .mark-button span {
     font-size: 0.75rem;
     color: var(--text);
-  }
-
-  .mark-active {
-    background: var(--accent-bg);
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent-border);
   }
 
   .message {

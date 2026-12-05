@@ -1,4 +1,4 @@
-/** Amount finder: match one correction's loudness against tones just below and above it. */
+/** Width and amount helpers. The amount step matches one correction's loudness against tones just below and above it. */
 
 import { CORRECTION_MAX_BOOST_DB, CORRECTION_MAX_CUT_DB } from './canonicalEq'
 
@@ -11,9 +11,6 @@ export const BURST_SEC = 0.4
 export const BURST_GAP_SEC = 0.15
 /** Extra silence after each round, so it is clear where the pattern starts. */
 export const ROUND_PAUSE_SEC = 0.45
-/** Length of one pass of the check sweep. */
-export const CHECK_PASS_SEC = 3
-export const CHECK_PAUSE_SEC = 0.5
 
 export const FIRST_STEP_DB = 2
 export const LAST_STEP_DB = 0.5
@@ -21,6 +18,11 @@ export const LAST_STEP_DB = 0.5
 /** Bandwidth in octaves of a peaking filter. */
 export function bandwidthOct(q: number): number {
   return (2 / Math.LN2) * Math.asinh(1 / (2 * q))
+}
+
+/** Inverse of `bandwidthOct`. */
+export function qFromBandwidthOct(oct: number): number {
+  return 1 / (2 * Math.sinh((Math.LN2 / 2) * oct))
 }
 
 /** How far the side tones sit from the centre: outside the problem, but still nearby. */

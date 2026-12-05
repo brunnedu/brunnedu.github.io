@@ -41,9 +41,8 @@
 
   let sweepSettings = $state(defaultSweepSettings())
   let sweepRef = $state<ReturnType<typeof TrebleSweep>>()
-  let markStartHz = $state<number | null>(null)
-  /** Band left out of the preview only, for with / without comparison. */
-  let previewMutedId: string | null = null
+  /** One band heard at another gain, for comparing; the profile itself is unchanged. */
+  let previewBand: { id: string; gainDb: number } | null = null
   let sweepCursorHz = $state<number | null>(null)
   let plotSampleRate = $state(48000)
   let reducedMotionPref = $state(false)
@@ -101,8 +100,12 @@
     if (engine.getContextState() === 'suspended') return
     // The treble step holds a fixed headroom so that boosts do not change the volume mid-session.
     const preampDb = wizardStep === 'sweep' ? Math.min(eq.preampDb, SWEEP_HEADROOM_DB) : eq.preampDb
-    const heard = previewMutedId
-      ? { ...eq, disabledChainIds: [...eq.disabledChainIds, previewMutedId] }
+    const preview = previewBand
+    const heard = preview
+      ? {
+          ...eq,
+          corrections: eq.corrections.map((b) => (b.id === preview.id ? { ...b, gainDb: preview.gainDb } : b)),
+        }
       : eq
     engine.applyCanonicalEq(heard, preampDb)
     engine.setUserMasterFromCanonical(0)
@@ -193,9 +196,8 @@
     pushLoudnessCalOnly()
   }
 
-  function muteInPreview(bandId: string | null) {
-    if (bandId === previewMutedId) return
-    previewMutedId = bandId
+  function setPreviewBand(next: { id: string; gainDb: number } | null) {
+    previewBand = next
     syncEngine()
   }
 
@@ -627,14 +629,13 @@
     <TrebleSweep
       bind:this={sweepRef}
       bind:cursorHz={sweepCursorHz}
-      bind:markStartHz
       {engine}
       {eq}
       {setEq}
       bind:settings={sweepSettings}
       ensureAudio={ensureSweepAudio}
       onToneStart={onSweepToneStart}
-      onMuteInPreview={muteInPreview}
+      onPreviewBand={setPreviewBand}
       reducedMotion={reducedMotionPref}
     />
   {/if}
@@ -763,7 +764,6 @@
         {eq}
         sampleRate={plotSampleRate}
         {sweepCursorHz}
-        {markStartHz}
         reducedMotion={reducedMotionPref}
         onScrub={wizardStep === 'sweep' ? (hz) => void sweepRef?.scrubTo(hz) : undefined}
       />

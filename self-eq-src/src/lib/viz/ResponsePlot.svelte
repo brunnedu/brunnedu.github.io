@@ -7,14 +7,12 @@
     eq,
     sampleRate,
     sweepCursorHz = null,
-    markStartHz = null,
     reducedMotion = false,
     onScrub,
   }: {
     eq: CanonicalEq
     sampleRate: number
     sweepCursorHz?: number | null
-    markStartHz?: number | null
     reducedMotion?: boolean
     /** When set, dragging across the graph reports the frequency under the pointer. */
     onScrub?: (hz: number) => void
@@ -148,19 +146,6 @@
         .attr('stroke-width', reducedMotion ? 1.75 : 2)
         .attr('d', curvePath)
 
-      const shade = (fLo: number, fHi: number) => {
-        const a = Math.max(fMin, Math.min(fLo, fHi))
-        const b = Math.min(fMax, Math.max(fLo, fHi))
-        if (!(b > a)) return
-        g.append('rect')
-          .attr('x', xScale(a))
-          .attr('width', Math.max(0, xScale(b) - xScale(a)))
-          .attr('y', 0)
-          .attr('height', innerH)
-          .attr('fill', 'var(--accent-bg, rgba(99, 102, 241, 0.15))')
-          .attr('pointer-events', 'none')
-      }
-
       const vline = (f: number, stroke: string, widthPx: number, opacity: number) => {
         if (!(f > fMin && f < fMax)) return
         g.append('line')
@@ -172,14 +157,6 @@
           .attr('stroke-width', widthPx)
           .attr('opacity', opacity)
           .attr('pointer-events', 'none')
-      }
-
-      if (markStartHz != null && sweepCursorHz != null && markStartHz > 0 && sweepCursorHz > 0) {
-        shade(markStartHz, sweepCursorHz)
-      }
-
-      if (markStartHz != null && markStartHz > 0) {
-        vline(markStartHz, 'var(--text, #71717a)', 1, 0.85)
       }
 
       if (sweepCursorHz != null && sweepCursorHz > 0) {
